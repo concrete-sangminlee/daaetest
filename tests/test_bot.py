@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -407,6 +408,61 @@ class HeartbeatModeTests(unittest.TestCase):
         send.assert_called_once()
         _, kwargs = send.call_args
         self.assertIn("[HEARTBEAT]", kwargs["text"])
+
+    def test_daily_heartbeat_waits_until_due_and_sends_once_per_korean_day(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            cfg = _make_config(
+                heartbeat_if_due=True,
+                state_path=path,
+                slack_webhook_url="https://example/webhook",
+            )
+            with (
+                mock.patch.object(bot, "datetime") as clock,
+                mock.patch.object(bot, "send_slack_message") as send,
+            ):
+                clock.now.return_value = datetime(2026, 12, 2, 9, 6, tzinfo=bot._KST)
+                self.assertEqual(bot.run(cfg), 0)
+                send.assert_not_called()
+                self.assertFalse(path.exists())
+
+                clock.now.return_value = datetime(2026, 12, 2, 16, 0, tzinfo=bot._KST)
+                self.assertEqual(bot.run(cfg), 0)
+                self.assertEqual(bot.run(cfg), 0)
+                send.assert_called_once()
+                state = bot.load_state(path)
+                self.assertEqual(
+                    state["heartbeat_dates"][bot.make_stream_key(BASE_URL)],
+                    "2026-12-02",
+                )
+                self.assertEqual(state["streams"], {})
+
+                clock.now.return_value = datetime(2026, 12, 3, 9, 7, tzinfo=bot._KST)
+                self.assertEqual(bot.run(cfg), 0)
+                self.assertEqual(send.call_count, 2)
+
+    def test_daily_heartbeat_failure_leaves_the_day_pending(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            cfg = _make_config(
+                heartbeat_if_due=True,
+                state_path=path,
+                slack_webhook_url="https://example/webhook",
+            )
+            with (
+                mock.patch.object(bot, "datetime") as clock,
+                mock.patch.object(
+                    bot,
+                    "send_slack_message",
+                    side_effect=[RuntimeError("unavailable"), None],
+                ) as send,
+            ):
+                clock.now.return_value = datetime(2026, 12, 2, 16, 0, tzinfo=bot._KST)
+                with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                    bot.run(cfg)
+                self.assertFalse(path.exists())
+                self.assertEqual(bot.run(cfg), 0)
+                self.assertEqual(send.call_count, 2)
 
 
 class MissingWebhookGuardTests(unittest.TestCase):
