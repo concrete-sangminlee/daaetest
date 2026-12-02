@@ -845,7 +845,7 @@ def run(cfg: Config) -> int:
     def report_delivery(target: str, count: int, *, remaining: int = 0) -> None:
         message = f"{target} 전송 완료: {count}건, 대기 {remaining}건."
         print(f"[OK] {message}")
-        if os.getenv("GITHUB_ACTIONS") == "true":
+        if os.getenv("DAAETEST_REPORT_DELIVERIES") == "true":
             print(f"::notice title=Delivery confirmed::{message}")
 
     def post_order(post: Dict[str, Any]) -> tuple[str, int]:

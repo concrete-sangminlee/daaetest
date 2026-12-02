@@ -37,14 +37,15 @@ jobs:
       STATE_PATH: "./state.json"
       MAX_NOTIFY_PER_RUN: "20"
       SEND_ON_FIRST_RUN: "false"
+      DAAETEST_REPORT_DELIVERIES: "true"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.ref_name }}
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: "pip"
