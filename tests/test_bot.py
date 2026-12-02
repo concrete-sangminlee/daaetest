@@ -28,7 +28,6 @@ install_stub_dependencies()
 
 import bot  # noqa: E402  (import after stub installation is intentional)
 
-
 BASE_URL = "https://architecture.snu.ac.kr"
 
 
@@ -239,6 +238,47 @@ class StateRoundTripTests(unittest.TestCase):
         )
 
 
+class LoadStateResilienceTests(unittest.TestCase):
+    """load_state는 깨진/비정상 state.json에서 예외 없이 기본값으로 fail-open해야 한다."""
+
+    DEFAULT = {"version": 2, "streams": {}}
+
+    def test_truncated_json_returns_default_and_warns(self):
+        import io
+        from contextlib import redirect_stderr
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_text('{"version": 2, "streams":', encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                state = bot.load_state(path)
+            self.assertEqual(state, self.DEFAULT)
+            self.assertIn("[WARN]", err.getvalue())
+
+    def test_non_dict_json_returns_default(self):
+        for raw in ("[]", '"x"', "42"):
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "state.json"
+                path.write_text(raw, encoding="utf-8")
+                self.assertEqual(bot.load_state(path), self.DEFAULT, raw)
+
+    def test_non_dict_streams_normalized(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_text('{"version": 2, "streams": []}', encoding="utf-8")
+            state = bot.load_state(path)
+            self.assertEqual(state.get("streams"), {})
+            self.assertEqual(state.get("version"), 2)
+
+    def test_valid_file_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            good = {"version": 2, "streams": {"k": {"seen_ids": [1]}}}
+            bot.save_state(path, good)
+            self.assertEqual(bot.load_state(path), good)
+
+
 class PruneSeenIdsTests(unittest.TestCase):
     def test_dedupes_and_sorts_desc(self):
         self.assertEqual(bot._prune_seen_ids([1, 3, 2, 3, 1]), [3, 2, 1])
@@ -340,8 +380,10 @@ class _FakeSession:
 class HeartbeatModeTests(unittest.TestCase):
     def test_dry_run_prints_and_returns_zero(self):
         cfg = _make_config(heartbeat=True, dry_run=True)
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(bot, "send_slack_message") as send:
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(bot, "send_slack_message") as send,
+        ):
             rc = bot.run(cfg)
         self.assertEqual(rc, 0)
         send.assert_not_called()
@@ -356,8 +398,10 @@ class HeartbeatModeTests(unittest.TestCase):
         cfg = _make_config(
             heartbeat=True, dry_run=False, slack_webhook_url="https://example/webhook"
         )
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(bot, "send_slack_message") as send:
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(bot, "send_slack_message") as send,
+        ):
             rc = bot.run(cfg)
         self.assertEqual(rc, 0)
         send.assert_called_once()
@@ -369,15 +413,19 @@ class MissingWebhookGuardTests(unittest.TestCase):
     def test_real_run_without_webhook_or_notion_raises(self):
         cfg = _make_config(dry_run=False, slack_webhook_url=None)
         # Stub fetch_notices so no network is attempted; the guard runs before fetch.
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(bot, "fetch_notices", return_value=[]):
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(bot, "fetch_notices", return_value=[]),
+        ):
             with self.assertRaises(SystemExit):
                 bot.run(cfg)
 
     def test_dry_run_without_webhook_is_allowed(self):
         cfg = _make_config(dry_run=True, slack_webhook_url=None)
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(bot, "fetch_notices", return_value=[]):
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(bot, "fetch_notices", return_value=[]),
+        ):
             # init-like first run baseline path prints and returns 0 (no webhook needed)
             rc = bot.run(cfg)
         self.assertEqual(rc, 0)
@@ -387,9 +435,7 @@ class FailureNotificationTests(unittest.TestCase):
     def test_send_failure_notification_calls_slack(self):
         cfg = _make_config(slack_webhook_url="https://example/webhook")
         with mock.patch.object(bot, "send_slack_message") as send:
-            bot.send_failure_notification(
-                object(), cfg=cfg, error_summary="boom"
-            )
+            bot.send_failure_notification(object(), cfg=cfg, error_summary="boom")
         send.assert_called_once()
         _, kwargs = send.call_args
         self.assertIn("[ERROR]", kwargs["text"])
@@ -409,22 +455,22 @@ class FailureNotificationTests(unittest.TestCase):
             bot.send_failure_notification(object(), cfg=cfg, error_summary="boom")
 
     def test_run_failure_triggers_notification_and_nonzero_exit(self):
-        cfg = _make_config(
-            dry_run=False, slack_webhook_url="https://example/webhook"
-        )
+        cfg = _make_config(dry_run=False, slack_webhook_url="https://example/webhook")
         calls = []
 
         def _record(*args, **kwargs):
             calls.append(kwargs)
 
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(
-                    bot, "fetch_notices", side_effect=RuntimeError("API drift: HTML")
-                ), mock.patch.object(bot, "send_slack_message", side_effect=_record), \
-                mock.patch.object(
-                    bot, "build_config_from_env_and_args", return_value=cfg
-                ), mock.patch.object(bot, "parse_args", return_value=None), \
-                mock.patch.object(sys, "argv", ["bot.py"]):
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(
+                bot, "fetch_notices", side_effect=RuntimeError("API drift: HTML")
+            ),
+            mock.patch.object(bot, "send_slack_message", side_effect=_record),
+            mock.patch.object(bot, "build_config_from_env_and_args", return_value=cfg),
+            mock.patch.object(bot, "parse_args", return_value=None),
+            mock.patch.object(sys, "argv", ["bot.py"]),
+        ):
             with self.assertRaises(SystemExit) as ctx:
                 bot.main()
 
@@ -467,7 +513,14 @@ class FetchAllNewNoticesTests(unittest.TestCase):
         session.post.return_value.text = "{}"
         session.post.return_value.json.return_value = {
             "err": 0,
-            "list": [{"idx": "7", "category3": "pinup", "title": "공지", "post_date": "2026.12.02"}],
+            "list": [
+                {
+                    "idx": "7",
+                    "category3": "pinup",
+                    "title": "공지",
+                    "post_date": "2026.12.02",
+                }
+            ],
         }
         items = bot.fetch_notices(session, base_url=BASE_URL, page=2)
         session.post.assert_called_once_with(
@@ -476,7 +529,9 @@ class FetchAllNewNoticesTests(unittest.TestCase):
             timeout=15,
         )
         post = bot.normalize_notice(items[0], base_url=BASE_URL)
-        self.assertEqual((post["id"], post["ctype"], post["link"]), (7, "중요", BASE_URL + "/post/7"))
+        self.assertEqual(
+            (post["id"], post["ctype"], post["link"]), (7, "중요", BASE_URL + "/post/7")
+        )
 
     def test_upstream_error_with_empty_list_is_not_a_successful_poll(self):
         session = mock.Mock()
@@ -489,16 +544,20 @@ class FetchAllNewNoticesTests(unittest.TestCase):
         scripted = _ScriptedPages({1: [_raw_item(5)], 2: [_raw_item(5)]})
         with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
             with self.assertRaisesRegex(RuntimeError, "같은 목록"):
-                bot.fetch_all_new_notices(_FakeSession(), base_url=BASE_URL, seen_ids=set())
+                bot.fetch_all_new_notices(
+                    _FakeSession(), base_url=BASE_URL, seen_ids=set()
+                )
 
     def test_walks_all_new_pages_then_stops_on_empty(self):
         # 3 pages all-new, page 4 empty -> everything collected, stops on empty page.
-        scripted = _ScriptedPages({
-            1: [_raw_item(101), _raw_item(102)],
-            2: [_raw_item(103), _raw_item(104)],
-            3: [_raw_item(105)],
-            # page 4 missing -> empty
-        })
+        scripted = _ScriptedPages(
+            {
+                1: [_raw_item(101), _raw_item(102)],
+                2: [_raw_item(103), _raw_item(104)],
+                3: [_raw_item(105)],
+                # page 4 missing -> empty
+            }
+        )
         with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
             notices, current_ids = bot.fetch_all_new_notices(
                 _FakeSession(), base_url=BASE_URL, seen_ids=set()
@@ -510,11 +569,13 @@ class FetchAllNewNoticesTests(unittest.TestCase):
 
     def test_stops_when_page_has_no_new_posts(self):
         # page 1 all new, page 2 entirely already-seen -> stop, do NOT fetch page 3.
-        scripted = _ScriptedPages({
-            1: [_raw_item(201), _raw_item(202)],
-            2: [_raw_item(10), _raw_item(11)],
-            3: [_raw_item(300)],  # should never be requested
-        })
+        scripted = _ScriptedPages(
+            {
+                1: [_raw_item(201), _raw_item(202)],
+                2: [_raw_item(10), _raw_item(11)],
+                3: [_raw_item(300)],  # should never be requested
+            }
+        )
         seen = {10, 11}
         with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
             notices, current_ids = bot.fetch_all_new_notices(
@@ -560,10 +621,12 @@ class FetchAllNewNoticesTests(unittest.TestCase):
 
     def test_dedupes_pinned_notice_repeated_across_pages(self):
         # A pinned notice (id 500) appears on both page 1 and page 2.
-        scripted = _ScriptedPages({
-            1: [_raw_item(500), _raw_item(401)],
-            2: [_raw_item(500), _raw_item(402)],
-        })
+        scripted = _ScriptedPages(
+            {
+                1: [_raw_item(500), _raw_item(401)],
+                2: [_raw_item(500), _raw_item(402)],
+            }
+        )
         with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
             notices, current_ids = bot.fetch_all_new_notices(
                 _FakeSession(), base_url=BASE_URL, seen_ids=set()
@@ -579,11 +642,16 @@ class FetchAllNewNoticesTests(unittest.TestCase):
         # are in seen_ids), so the walker must stop and NOT fetch page 3.
         # 'has_new' is computed against ids not already accumulated AND unseen, so
         # the already-collected pinned id no longer keeps the walk alive by itself.
-        scripted = _ScriptedPages({
-            1: [_raw_item(500), _raw_item(601)],
-            2: [_raw_item(500), _raw_item(10)],  # 500 already accumulated, 10 already seen
-            3: [_raw_item(700)],  # must never be requested
-        })
+        scripted = _ScriptedPages(
+            {
+                1: [_raw_item(500), _raw_item(601)],
+                2: [
+                    _raw_item(500),
+                    _raw_item(10),
+                ],  # 500 already accumulated, 10 already seen
+                3: [_raw_item(700)],  # must never be requested
+            }
+        )
         seen = {10}
         with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
             notices, current_ids = bot.fetch_all_new_notices(
@@ -631,11 +699,21 @@ class PaginationRunTests(unittest.TestCase):
                 state_path=state_path,
             )
 
-            scripted = _ScriptedPages({
-                1: [_raw_item(1, post_date="2026.01.01"), _raw_item(20, post_date="2026.02.02")],
-                2: [_raw_item(21, post_date="2026.02.03"), _raw_item(22, post_date="2026.02.04")],
-                3: [_raw_item(1, post_date="2026.01.01")],  # only already-seen -> stop
-            })
+            scripted = _ScriptedPages(
+                {
+                    1: [
+                        _raw_item(1, post_date="2026.01.01"),
+                        _raw_item(20, post_date="2026.02.02"),
+                    ],
+                    2: [
+                        _raw_item(21, post_date="2026.02.03"),
+                        _raw_item(22, post_date="2026.02.04"),
+                    ],
+                    3: [
+                        _raw_item(1, post_date="2026.01.01")
+                    ],  # only already-seen -> stop
+                }
+            )
 
             sent = {}
 
@@ -643,13 +721,24 @@ class PaginationRunTests(unittest.TestCase):
                 sent["posts"] = list(posts)
                 sent["is_test"] = is_test
 
-            with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                    mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                    mock.patch.object(bot, "send_slack_message"):
+            with (
+                mock.patch.object(
+                    bot, "_requests_session", return_value=_FakeSession()
+                ),
+                mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+                mock.patch.object(bot, "send_slack_message"),
+            ):
                 # Patch notify indirectly: intercept build via send_slack_message is
                 # enough, but we assert on the posts passed to notify by inspecting
                 # the slack summary text instead.
-                with mock.patch.object(bot, "build_slack_summary_text", side_effect=lambda *, posts, **k: _capture_notify(posts, is_test=False) or "text"):
+                with mock.patch.object(
+                    bot,
+                    "build_slack_summary_text",
+                    side_effect=lambda *, posts, **k: _capture_notify(
+                        posts, is_test=False
+                    )
+                    or "text",
+                ):
                     rc = bot.run(cfg)
 
             self.assertEqual(rc, 0)
@@ -662,7 +751,9 @@ class PaginationRunTests(unittest.TestCase):
 
             # State now includes ids from all fetched pages (1 already seen + 20,21,22).
             loaded = bot.load_state(state_path)
-            saved_seen = set(loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"])
+            saved_seen = set(
+                loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"]
+            )
             self.assertEqual(saved_seen, {1, 20, 21, 22})
 
     def test_run_single_page_is_regression_safe(self):
@@ -678,24 +769,74 @@ class PaginationRunTests(unittest.TestCase):
                 state_path=state_path,
             )
 
-            scripted = _ScriptedPages({
-                1: [_raw_item(100, post_date="2026.01.01"), _raw_item(101, post_date="2026.03.03")],
-            })
+            scripted = _ScriptedPages(
+                {
+                    1: [
+                        _raw_item(100, post_date="2026.01.01"),
+                        _raw_item(101, post_date="2026.03.03"),
+                    ],
+                }
+            )
 
             captured = {}
 
-            with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                    mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                    mock.patch.object(bot, "send_slack_message"), \
-                    mock.patch.object(bot, "build_slack_summary_text", side_effect=lambda *, posts, **k: captured.update(posts=list(posts)) or "text"):
+            with (
+                mock.patch.object(
+                    bot, "_requests_session", return_value=_FakeSession()
+                ),
+                mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+                mock.patch.object(bot, "send_slack_message"),
+                mock.patch.object(
+                    bot,
+                    "build_slack_summary_text",
+                    side_effect=lambda *, posts, **k: captured.update(posts=list(posts))
+                    or "text",
+                ),
+            ):
                 rc = bot.run(cfg)
 
             self.assertEqual(rc, 0)
             self.assertEqual(scripted.requested_pages, [1, 2])
             self.assertEqual([p["id"] for p in captured["posts"]], [101])
             loaded = bot.load_state(state_path)
-            saved_seen = set(loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"])
+            saved_seen = set(
+                loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"]
+            )
             self.assertEqual(saved_seen, {100, 101})
+
+
+class CorruptStateRunTests(unittest.TestCase):
+    """깨진 state.json이 있어도 run()이 예외로 죽지 않고 기준점을 다시 세워야 한다."""
+
+    def test_corrupt_state_file_does_not_crash_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_path = Path(d) / "state.json"
+            # 잘린/깨진 JSON: 예전 load_state였다면 json.load가 매 실행 예외를 던짐.
+            state_path.write_text('{"version": 2, "streams":', encoding="utf-8")
+
+            cfg = _make_config(
+                dry_run=False,
+                slack_webhook_url="https://example/webhook",
+                state_path=state_path,
+            )
+            # 현재 목록에 글 1건. 상태가 없으므로(기본값) 최초 실행 경로로 들어가
+            # 기준점만 저장하고 알림은 보내지 않는다(SEND_ON_FIRST_RUN=false 기본).
+            scripted = _ScriptedPages({1: [_raw_item(500, post_date="2026.01.01")]})
+
+            with (
+                mock.patch.object(
+                    bot, "_requests_session", return_value=_FakeSession()
+                ),
+                mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+                mock.patch.object(bot, "send_slack_message"),
+            ):
+                rc = bot.run(cfg)  # 예외 없이 완료되어야 함
+
+            self.assertEqual(rc, 0)
+            # 기준점이 정상 dict 상태로 다시 저장됐는지 확인(파일이 다시 읽힌다).
+            loaded = bot.load_state(state_path)
+            self.assertIsInstance(loaded, dict)
+            self.assertIn("streams", loaded)
 
 
 class DeliveryStateTests(unittest.TestCase):
@@ -713,24 +854,40 @@ class DeliveryStateTests(unittest.TestCase):
         return bot.load_state(self.path)["streams"][self.key]
 
     def test_notion_only_failure_does_not_mark_notice_seen(self):
-        cfg = _make_config(state_path=self.path, notion_token="local", notion_page_id="page")
+        cfg = _make_config(
+            state_path=self.path, notion_token="local", notion_page_id="page"
+        )
         scripted = _ScriptedPages({1: [_raw_item(11), _raw_item(10)]})
-        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                mock.patch.object(bot, "send_to_notion", side_effect=RuntimeError("delivery failed")):
+        with (
+            mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+            mock.patch.object(
+                bot, "send_to_notion", side_effect=RuntimeError("delivery failed")
+            ),
+        ):
             with self.assertRaisesRegex(RuntimeError, "Notion 전송 실패"):
                 bot.run(cfg)
         self.assertEqual(self.stream()["seen_ids"], [10])
-        self.assertEqual([post["id"] for post in self.stream()["pending"]["Notion"]], [11])
+        self.assertEqual(
+            [post["id"] for post in self.stream()["pending"]["Notion"]], [11]
+        )
 
-    def test_retry_resumes_only_failed_destination_even_when_notice_is_off_first_page(self):
+    def test_retry_resumes_only_failed_destination_even_when_notice_is_off_first_page(
+        self,
+    ):
         cfg = _make_config(
-            state_path=self.path, slack_webhook_url="https://example/webhook",
-            notion_token="local", notion_page_id="page",
+            state_path=self.path,
+            slack_webhook_url="https://example/webhook",
+            notion_token="local",
+            notion_page_id="page",
         )
         scripted = _ScriptedPages({1: [_raw_item(11), _raw_item(10)]})
-        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                mock.patch.object(bot, "send_slack_message") as slack, \
-                mock.patch.object(bot, "send_to_notion", side_effect=[RuntimeError("failure"), None]) as notion:
+        with (
+            mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+            mock.patch.object(bot, "send_slack_message") as slack,
+            mock.patch.object(
+                bot, "send_to_notion", side_effect=[RuntimeError("failure"), None]
+            ) as notion,
+        ):
             with self.assertRaisesRegex(RuntimeError, "Notion 전송 실패"):
                 bot.run(cfg)
             self.assertEqual(list(self.stream()["pending"]), ["Notion"])
@@ -743,10 +900,16 @@ class DeliveryStateTests(unittest.TestCase):
         self.assertNotIn("pending", self.stream())
 
     def test_limit_defers_excess_until_next_run(self):
-        cfg = _make_config(state_path=self.path, slack_webhook_url="https://example/webhook", max_notify_per_run=1)
+        cfg = _make_config(
+            state_path=self.path,
+            slack_webhook_url="https://example/webhook",
+            max_notify_per_run=1,
+        )
         scripted = _ScriptedPages({1: [_raw_item(12), _raw_item(11), _raw_item(10)]})
-        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                mock.patch.object(bot, "send_slack_message") as sent:
+        with (
+            mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+            mock.patch.object(bot, "send_slack_message") as sent,
+        ):
             bot.run(cfg)
             self.assertEqual(self.stream()["seen_ids"], [11, 10])
             self.assertEqual(self.stream()["pending"]["Slack"][0]["id"], 12)
@@ -758,10 +921,18 @@ class DeliveryStateTests(unittest.TestCase):
 
     def test_existing_queue_can_retry_during_notice_api_outage(self):
         queued = bot.normalize_notice(_raw_item(11), base_url=BASE_URL)
-        self.write_state({"seen_ids": [10], "paged_source": True, "pending": {"Notion": [queued]}})
-        cfg = _make_config(state_path=self.path, notion_token="local", notion_page_id="page")
-        with mock.patch.object(bot, "fetch_notices", side_effect=RuntimeError("site unavailable")), \
-                mock.patch.object(bot, "send_to_notion") as sent:
+        self.write_state(
+            {"seen_ids": [10], "paged_source": True, "pending": {"Notion": [queued]}}
+        )
+        cfg = _make_config(
+            state_path=self.path, notion_token="local", notion_page_id="page"
+        )
+        with (
+            mock.patch.object(
+                bot, "fetch_notices", side_effect=RuntimeError("site unavailable")
+            ),
+            mock.patch.object(bot, "send_to_notion") as sent,
+        ):
             with self.assertRaisesRegex(RuntimeError, "공지 조회 실패"):
                 bot.run(cfg)
         self.assertEqual(sent.call_args.kwargs["posts"], [queued])
@@ -770,14 +941,20 @@ class DeliveryStateTests(unittest.TestCase):
 
     def test_legacy_state_finds_missed_second_page_without_replaying_old_notices(self):
         self.write_state({"seen_ids": [10], "updated_at": "2026-12-01T00:00:00+00:00"})
-        cfg = _make_config(state_path=self.path, slack_webhook_url="https://example/webhook")
-        scripted = _ScriptedPages({
-            1: [_raw_item(10, post_date="2026.12.01")],
-            2: [_raw_item(9, post_date="2026.11.10")],
-            3: [_raw_item(8, post_date="2026.09.01")],
-        })
-        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
-                mock.patch.object(bot, "send_slack_message") as sent:
+        cfg = _make_config(
+            state_path=self.path, slack_webhook_url="https://example/webhook"
+        )
+        scripted = _ScriptedPages(
+            {
+                1: [_raw_item(10, post_date="2026.12.01")],
+                2: [_raw_item(9, post_date="2026.11.10")],
+                3: [_raw_item(8, post_date="2026.09.01")],
+            }
+        )
+        with (
+            mock.patch.object(bot, "fetch_notices", side_effect=scripted),
+            mock.patch.object(bot, "send_slack_message") as sent,
+        ):
             bot.run(cfg)
         self.assertIn("/post/9|", sent.call_args.kwargs["text"])
         self.assertNotIn("/post/10|", sent.call_args.kwargs["text"])
@@ -793,22 +970,22 @@ class MainStringExitCodeTests(unittest.TestCase):
     notification when a webhook is configured) and re-raise SystemExit(2)."""
 
     def test_string_exit_code_from_run_maps_to_failure_and_nonzero(self):
-        cfg = _make_config(
-            dry_run=False, slack_webhook_url="https://example/webhook"
-        )
+        cfg = _make_config(dry_run=False, slack_webhook_url="https://example/webhook")
         calls = []
 
         def _record(*args, **kwargs):
             calls.append(kwargs)
 
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(
-                    bot, "run", side_effect=SystemExit("SLACK_WEBHOOK_URL이 필요합니다.")
-                ), mock.patch.object(bot, "send_slack_message", side_effect=_record), \
-                mock.patch.object(
-                    bot, "build_config_from_env_and_args", return_value=cfg
-                ), mock.patch.object(bot, "parse_args", return_value=None), \
-                mock.patch.object(sys, "argv", ["bot.py"]):
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(
+                bot, "run", side_effect=SystemExit("SLACK_WEBHOOK_URL이 필요합니다.")
+            ),
+            mock.patch.object(bot, "send_slack_message", side_effect=_record),
+            mock.patch.object(bot, "build_config_from_env_and_args", return_value=cfg),
+            mock.patch.object(bot, "parse_args", return_value=None),
+            mock.patch.object(sys, "argv", ["bot.py"]),
+        ):
             with self.assertRaises(SystemExit) as ctx:
                 bot.main()
 
@@ -823,14 +1000,16 @@ class MainStringExitCodeTests(unittest.TestCase):
         # No webhook configured -> _report_failure skips Slack, but the exit is
         # still a non-zero failure code.
         cfg = _make_config(dry_run=False, slack_webhook_url=None)
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(
-                    bot, "run", side_effect=SystemExit("알림을 보낼 수 없습니다.")
-                ), mock.patch.object(bot, "send_slack_message") as send, \
-                mock.patch.object(
-                    bot, "build_config_from_env_and_args", return_value=cfg
-                ), mock.patch.object(bot, "parse_args", return_value=None), \
-                mock.patch.object(sys, "argv", ["bot.py"]):
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(
+                bot, "run", side_effect=SystemExit("알림을 보낼 수 없습니다.")
+            ),
+            mock.patch.object(bot, "send_slack_message") as send,
+            mock.patch.object(bot, "build_config_from_env_and_args", return_value=cfg),
+            mock.patch.object(bot, "parse_args", return_value=None),
+            mock.patch.object(sys, "argv", ["bot.py"]),
+        ):
             with self.assertRaises(SystemExit) as ctx:
                 bot.main()
 
@@ -838,16 +1017,15 @@ class MainStringExitCodeTests(unittest.TestCase):
         send.assert_not_called()
 
     def test_run_returning_zero_exits_zero_with_no_failure_notification(self):
-        cfg = _make_config(
-            dry_run=False, slack_webhook_url="https://example/webhook"
-        )
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
-                mock.patch.object(bot, "run", return_value=0), \
-                mock.patch.object(bot, "send_slack_message") as send, \
-                mock.patch.object(
-                    bot, "build_config_from_env_and_args", return_value=cfg
-                ), mock.patch.object(bot, "parse_args", return_value=None), \
-                mock.patch.object(sys, "argv", ["bot.py"]):
+        cfg = _make_config(dry_run=False, slack_webhook_url="https://example/webhook")
+        with (
+            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
+            mock.patch.object(bot, "run", return_value=0),
+            mock.patch.object(bot, "send_slack_message") as send,
+            mock.patch.object(bot, "build_config_from_env_and_args", return_value=cfg),
+            mock.patch.object(bot, "parse_args", return_value=None),
+            mock.patch.object(sys, "argv", ["bot.py"]),
+        ):
             with self.assertRaises(SystemExit) as ctx:
                 bot.main()
 
