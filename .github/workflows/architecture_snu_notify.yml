@@ -2,9 +2,7 @@ name: Notify new posts from architecture.snu.ac.kr
 
 on:
   schedule:
-    - cron: "3-53/10 * * * *"
-    # Daily heartbeat at 09:07 KST.
-    - cron: "7 0 * * *"
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
       ping:
@@ -84,6 +82,15 @@ jobs:
             python bot.py
           fi
 
+      - name: Send daily Slack heartbeat if due
+        if: steps.notifier.outcome == 'success' && !inputs.dry_run
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [[ -n "$SLACK_WEBHOOK_URL" ]]; then
+            python bot.py --heartbeat-if-due
+          fi
+
       # A failed run may still have queued notices or deliveries for another destination.
       - name: Commit updated state
         if: ${{ !cancelled() && !inputs.dry_run && (steps.notifier.outcome == 'success' || steps.notifier.outcome == 'failure') }}
@@ -98,13 +105,4 @@ jobs:
           if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
             git pull --rebase --autostash origin "$GITHUB_REF_NAME"
             git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
-
-      - name: Send daily Slack heartbeat
-        if: github.event_name == 'schedule' && github.event.schedule == '7 0 * * *'
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-        run: |
-          if [[ -n "$SLACK_WEBHOOK_URL" ]]; then
-            python bot.py --heartbeat
           fi
