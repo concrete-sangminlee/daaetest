@@ -239,6 +239,47 @@ class StateRoundTripTests(unittest.TestCase):
         )
 
 
+class LoadStateResilienceTests(unittest.TestCase):
+    """load_state는 깨진/비정상 state.json에서 예외 없이 기본값으로 fail-open해야 한다."""
+
+    DEFAULT = {"version": 2, "streams": {}}
+
+    def test_truncated_json_returns_default_and_warns(self):
+        import io
+        from contextlib import redirect_stderr
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_text('{"version": 2, "streams":', encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                state = bot.load_state(path)
+            self.assertEqual(state, self.DEFAULT)
+            self.assertIn("[WARN]", err.getvalue())
+
+    def test_non_dict_json_returns_default(self):
+        for raw in ("[]", '"x"', "42"):
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "state.json"
+                path.write_text(raw, encoding="utf-8")
+                self.assertEqual(bot.load_state(path), self.DEFAULT, raw)
+
+    def test_non_dict_streams_normalized(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            path.write_text('{"version": 2, "streams": []}', encoding="utf-8")
+            state = bot.load_state(path)
+            self.assertEqual(state.get("streams"), {})
+            self.assertEqual(state.get("version"), 2)
+
+    def test_valid_file_round_trips(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "state.json"
+            good = {"version": 2, "streams": {"k": {"seen_ids": [1]}}}
+            bot.save_state(path, good)
+            self.assertEqual(bot.load_state(path), good)
+
+
 class PruneSeenIdsTests(unittest.TestCase):
     def test_dedupes_and_sorts_desc(self):
         self.assertEqual(bot._prune_seen_ids([1, 3, 2, 3, 1]), [3, 2, 1])
@@ -696,6 +737,36 @@ class PaginationRunTests(unittest.TestCase):
             loaded = bot.load_state(state_path)
             saved_seen = set(loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"])
             self.assertEqual(saved_seen, {100, 101})
+
+
+class CorruptStateRunTests(unittest.TestCase):
+    """깨진 state.json이 있어도 run()이 예외로 죽지 않고 기준점을 다시 세워야 한다."""
+
+    def test_corrupt_state_file_does_not_crash_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_path = Path(d) / "state.json"
+            # 잘린/깨진 JSON: 예전 load_state였다면 json.load가 매 실행 예외를 던짐.
+            state_path.write_text('{"version": 2, "streams":', encoding="utf-8")
+
+            cfg = _make_config(
+                dry_run=False,
+                slack_webhook_url="https://example/webhook",
+                state_path=state_path,
+            )
+            # 현재 목록에 글 1건. 상태가 없으므로(기본값) 최초 실행 경로로 들어가
+            # 기준점만 저장하고 알림은 보내지 않는다(SEND_ON_FIRST_RUN=false 기본).
+            scripted = _ScriptedPages({1: [_raw_item(500, post_date="2026.01.01")]})
+
+            with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()), \
+                    mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
+                    mock.patch.object(bot, "send_slack_message"):
+                rc = bot.run(cfg)  # 예외 없이 완료되어야 함
+
+            self.assertEqual(rc, 0)
+            # 기준점이 정상 dict 상태로 다시 저장됐는지 확인(파일이 다시 읽힌다).
+            loaded = bot.load_state(state_path)
+            self.assertIsInstance(loaded, dict)
+            self.assertIn("streams", loaded)
 
 
 class DeliveryStateTests(unittest.TestCase):

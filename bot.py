@@ -628,10 +628,30 @@ def make_stream_key(base_url: str) -> str:
 
 
 def load_state(path: Path) -> Dict[str, Any]:
+    """상태 파일을 읽어 반환합니다.
+
+    의도적으로 fail-open입니다: 파일이 없거나, 깨졌거나(JSON 파싱 실패),
+    읽을 수 없거나(OSError), 최상위가 dict가 아니면 경고만 남기고 기본값
+    {"version": 2, "streams": {}}으로 시작합니다. 무인 실행되는 알림 봇에서
+    깨진 state.json 때문에 매 실행이 예외로 죽어 알림이 영구히 멈추는 것을
+    막기 위함입니다. 단, 존재하지만 읽히지 않는 파일(권한/IO 오류)도 조용히
+    기본값으로 재설정되므로, 진짜 디스크/권한 문제가 '새 설치'처럼 보일 수 있습니다.
+    """
+    default: Dict[str, Any] = {"version": 2, "streams": {}}
     if not path.exists():
-        return {"version": 2, "streams": {}}
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
+        return default
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError, ValueError) as e:
+        print(f"[WARN] state.json을 읽을 수 없어 기본값으로 시작합니다: {e}", file=sys.stderr)
+        return default
+    if not isinstance(data, dict):
+        print(f"[WARN] state.json 형식이 올바르지 않아 기본값으로 시작합니다(최상위가 dict 아님): {type(data).__name__}", file=sys.stderr)
+        return default
+    if not isinstance(data.get("streams"), dict):
+        data["streams"] = {}
+    return data
 
 
 def save_state(path: Path, state: Dict[str, Any]) -> None:
