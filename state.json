@@ -186,5 +186,8 @@
       "notification_floor": "2026.10.18",
       "paged_source": true
     }
+  },
+  "heartbeat_dates": {
+    "https://architecture.snu.ac.kr/rest/activities/getNotices": "2026-12-02"
   }
 }
