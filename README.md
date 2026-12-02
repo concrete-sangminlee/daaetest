@@ -7,12 +7,12 @@
 ---
 
 ## 왜 HTML 스크래핑이 아니라 JSON API인가?
-`architecture.snu.ac.kr`는 2026년 사이트 개편으로 **SPA(Single Page App)** 로 재구축되었습니다. 예전의 WordPress REST API(`/wp-json/wp/v2/posts`)는 더 이상 존재하지 않으며, 새 공지는 아래 JSON API로 제공됩니다.
+`architecture.snu.ac.kr`는 2026년 사이트 개편으로 **SPA(Single Page App)** 로 재구축되었습니다. 예전의 WordPress REST API(`/wp-json/wp/v2/posts`)는 더 이상 존재하지 않으며, 봇은 공지 목록 화면과 같은 JSON API를 사용합니다.
 
 ```
-POST https://architecture.snu.ac.kr/rest/activities/getNotices
-body: {"page": 1}
-resp: {"err": 0, "list": [{"id", "category", "ctype", "title", "post_date"}, ...]}
+POST https://architecture.snu.ac.kr/rest/activities/getPosts
+body: {"page": 1, "category": "notice", "search": ""}
+resp: {"err": 0, "list": [{"idx", "category3", "title", "post_date"}, ...]}
 ```
 
 - 글 링크는 `https://architecture.snu.ac.kr/post/{id}` 형식입니다.
@@ -31,16 +31,12 @@ resp: {"err": 0, "list": [{"id", "category", "ctype", "title", "post_date"}, ...
 - 상태 구조: `{"version": 2, "streams": {"<API 키>": {"seen_ids": [...], "updated_at": "..."}}}`
 - `seen_ids`는 무한정 커지지 않도록 가장 큰 id 기준 최신 N개만 유지합니다.
 
-### 페이지네이션(다운타임/버스트 대응)
-봇이 잠시 멈춰 있는 동안 새 글이 **2페이지 이상** 쌓일 수 있습니다. 실제 알림 경로에서는 `page=1`부터 시작해 다음 조건 중 하나를 만족할 때까지 페이지를 이어서 조회합니다.
+### 페이지네이션과 전송 재시도
 
-1. 빈 페이지가 나옴(더 이상 글이 없음),
-2. 해당 페이지에 `seen_ids`에 없던 새 글이 하나도 없음(그 아래는 더 오래된 글이므로 이미 봤다고 간주),
-3. 안전 상한(`MAX_FETCH_PAGES`)에 도달.
-
-페이지 간에 같은 글(고정 공지 등)이 중복되면 id 기준으로 한 번만 취합합니다. `--init` / 최초 실행 / `--test-latest` 경로는 “현재 화면(1페이지)”만 조회합니다.
-
-> **정렬 가정에 대하여**: 위 로직은 API가 최신 글을 앞 페이지에 주는 정렬을 유지한다고 가정합니다(런타임에서 강제하지 않음). 봇이 다시 새 글(백로그)을 놓치기 시작하면, 업스트림 API의 페이지 정렬이 바뀌었는지를 가장 먼저 확인하세요.
+- 일반 실행은 새 글이 없는 페이지, 빈 페이지, 또는 안전 상한(10페이지)까지 조회합니다. 반복해서 나오는 고정 공지는 ID로 중복 제거합니다. 같은 일반 공지 목록이 연속 페이지에 돌아오면 오류로 보고합니다.
+- 기존 상태의 공지 ID를 그대로 사용합니다. 기존 API에서 전환하는 첫 실행은 최소 최근 3페이지를 확인하고, 이전 상태 기록일 기준 45일 이내의 미처리 공지를 전송 대기열에 넣습니다.
+- 새 공지는 보내기 전에 채널별 대기열에 기록합니다. Slack과 Notion 중 하나의 전송이 실패하면 해당 채널의 대기열에서 재시도합니다. 이미 완료한 다른 채널의 전송은 반복하지 않습니다.
+- 한 번의 실행에서 처리 가능한 건수를 넘으면 초과분은 대기열에 남습니다. 전송 서버가 요청을 받은 직후 연결이 끊기거나 상태 저장 전에 실행이 중단되면 중복 전송이 발생할 수 있습니다.
 
 ---
 
@@ -76,7 +72,7 @@ cp env.example .env
 | --- | --- | --- |
 | `SLACK_WEBHOOK_URL` | 사실상 필수 | Slack Incoming Webhook URL. (Notion만 설정한 경우 없어도 되지만, Slack/Notion 모두 없으면 “무음 장애”를 막기 위해 실행이 실패합니다.) |
 | `BASE_URL` | 선택 | 감시할 사이트. 기본 `https://architecture.snu.ac.kr`. 구버전 변수명 `WP_BASE_URL`도 하위호환으로 인식됩니다. |
-| `MAX_NOTIFY_PER_RUN` | 선택 | 한 번의 실행에서 Slack으로 보낼 최대 글 수(기본 20). 초과분은 가장 최근 것 위주로 일부만 전송하고 나머지는 seen 처리합니다. |
+| `MAX_NOTIFY_PER_RUN` | 선택 | 채널별 1회 전송 한도(기본 20, 최대 45). 오래된 글부터 보내고 초과분은 대기열에 보관합니다. |
 | `SEND_ON_FIRST_RUN` | 선택 | 상태 파일이 없을 때 기존 글을 전송할지 여부. 기본 `false`(기준점만 저장, 스팸 방지). |
 | `STATE_PATH` | 선택 | 상태 저장 파일 경로(기본 `./state.json`). |
 | `ALERT_FEED_NAME` | 선택 | Slack 메시지에 표시할 이름(기본 `건축학과`). |
@@ -130,7 +126,7 @@ python3 bot.py --heartbeat
 `crontab -e`에서 아래처럼 등록하면 됩니다(경로는 본인 환경에 맞게 수정).
 
 ```cron
-*/10 * * * * cd /path/to/daae_slack_bot && /path/to/daae_slack_bot/.venv/bin/python bot.py >> /path/to/daae_slack_bot/bot.log 2>&1
+*/10 * * * * cd /path/to/daae_slack_bot && flock -n .venv/notifier.lock .venv/bin/python bot.py >> ./bot.log 2>&1
 ```
 
 ---
@@ -139,7 +135,7 @@ python3 bot.py --heartbeat
 이 레포에는 GitHub Actions 워크플로우가 포함되어 있습니다:
 
 - 파일: `.github/workflows/architecture_snu_notify.yml`
-- 기본 주기: **10분마다 실행**(UTC 기준)
+- 기본 주기: **10분마다 실행 예약**(UTC 매시 03, 13, 23, 33, 43, 53분). GitHub Actions의 실제 시작 시각은 지연될 수 있습니다.
 - 중복 방지: `state.json`을 **레포에 커밋해서 영구 보존**(아래 참고)
 
 ### 1) Slack Webhook을 GitHub Secret으로 등록
@@ -151,7 +147,7 @@ GitHub 레포 → **Settings** → **Secrets and variables** → **Actions** →
 > Webhook URL은 절대 코드/README에 커밋하지 마세요.
 
 ### 2) 워크플로우 수동 실행(테스트)
-GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow**
+GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow**. 실제 메시지 없이 조회를 확인하려면 `ping`을 끄고 `dry_run`을 켭니다.
 
 ### 3) 상태(state) 보존 방식 — 레포에 커밋
 예전에는 `state.json`을 **GitHub Actions cache**로 유지했지만, 캐시는 **best-effort**라서 만료/정리되면 상태가 사라졌습니다.
@@ -159,20 +155,13 @@ GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow*
 
 이제는 상태를 **레포의 `state.json` 파일로 커밋**해서 영구 보존합니다.
 
-- `actions/checkout`이 최신 `state.json`을 가져오고, 봇 실행 후 변경되면 워크플로우가 다시 커밋/푸시합니다.
-- 이를 위해 워크플로우 job에는 **`permissions: contents: write`** 가 필요합니다(keepalive 워크플로우와 동일한 방식).
-- 커밋은 **실제 알림 실행 경로(schedule / workflow_dispatch)** 에서, **`state.json`이 바뀐 경우에만** 이루어집니다.
-- 커밋 메시지에 **`[skip ci]`** 를 넣어 커밋으로 인한 재실행을 막고, keepalive 등 다른 워크플로우와의 충돌에 대비해 push 전에 `git pull --rebase` 후 실패 시 1회 재시도합니다.
-- 레포에는 **기준(baseline) `state.json`**(`{"version": 2, "streams": {}}`)이 커밋되어 있어, 첫 스케줄 실행이 예측 가능하게 기준점을 세웁니다.
-- 기본 동작(`SEND_ON_FIRST_RUN=false`): 상태가 비어 있으면 **기준점만 저장하고 알림은 보내지 않음(스팸 방지)**. 상태가 커밋으로 보존되므로 이 “첫 실행”은 사실상 한 번만 발생합니다.
-- 필요하면 `SEND_ON_FIRST_RUN=true`로 바꿔서 “상태 초기화 시 최근 글도 전송”하도록 할 수 있지만 스팸 위험이 있습니다.
+- 알림 실행은 대기열과 채널별 전송 결과를 `state.json`에 기록하고, 워크플로가 이를 커밋합니다. 일부 채널이 실패해 실행이 실패한 경우에도 저장된 대기열을 커밋합니다.
+- 변경이 없어도 UTC 날짜가 바뀌면 첫 정상 조회 시각을 기록합니다. 별도의 keepalive 워크플로는 이 점검 기록으로 대체했습니다.
+- 초기 상태가 비어 있고 `SEND_ON_FIRST_RUN=false`이면 첫 페이지를 기준점으로 저장합니다.
 
 ### 3-1) 정기 생존 신호(heartbeat)
-알림이 없어도 봇이 살아있는지 확인할 수 있도록, 워크플로우는 **매일 1회(00:00 UTC = 09:00 KST)** heartbeat 메시지를 Slack으로 보냅니다.
 
-- 해당 단계는 `python bot.py --heartbeat`를 실행하며, 상태(`state.json`)를 저장하지 않습니다.
-- `continue-on-error: true`로 설정되어 있어 **heartbeat 실패가 본 알림(notifier)을 실패시키지 않습니다.**
-- 로컬에서 직접 보내려면: `python3 bot.py --heartbeat`
+매일 **09:07 KST**에 추가 실행을 예약합니다. 해당 실행의 조회 및 상태 저장이 성공하고 Slack이 설정돼 있으면 `python bot.py --heartbeat`로 생존 신호를 보냅니다.
 
 ### 3-2) 실패 알림(failure notification)
 봇 실행 중 오류가 나거나(API 드리프트/네트워크 등) Slack Webhook이 설정되지 않은 경우, 예전에는 **조용히 실패**해서 알림이 안 오는 이유를 알기 어려웠습니다.
@@ -181,8 +170,10 @@ GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow*
 ### 4) 수동 실행에서 “최신 글 1건 [TEST] 전송” 옵션
 워크플로우는 수동 실행 시 입력값으로 아래 옵션을 제공합니다.
 
-- `ping=true`: Slack 연결 테스트 메시지 1건 전송(`bot.py --ping`)
+- `ping=true`(기본): Slack 연결 테스트 메시지 1건 전송(`bot.py --ping`)
 - `test_post=true`: **최신 글 1건을 `[TEST]`로 전송**(`bot.py --test-latest`)
+
+테스트 옵션을 선택하면 일반 알림 실행을 건너뜁니다. 두 옵션을 끄면 일반 알림을 실행합니다. 어느 모드에서든 `dry_run=true`로 결과를 출력할 수 있습니다.
 
 새 글이 없을 때도 end-to-end로 “공지 API 조회 → Slack 전송”을 확인할 때 유용합니다.
 
@@ -200,5 +191,5 @@ GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow*
 ## 트러블슈팅
 - **알림이 안 와요**: `python3 bot.py --dry-run`으로 “새 글 감지 자체가 되는지” 먼저 확인하세요.
 - **최초 실행에서 아무 것도 안 보내요**: 기본은 스팸 방지를 위해 “기준점만 저장”합니다. 필요하면 `SEND_ON_FIRST_RUN=true`를 사용하세요.
-- **JSON 대신 HTML이 온다는 오류**: 공지 API 경로/도메인이 바뀌었을 수 있습니다. `BASE_URL`과 API 경로(`/rest/activities/getNotices`)를 확인하세요.
+- **JSON 대신 HTML이 온다는 오류**: 공지 API 경로/도메인이 바뀌었을 수 있습니다. `BASE_URL`과 API 경로(`/rest/activities/getPosts`)를 확인하세요.
 - **SSL/네트워크 문제**: 회사/학교 네트워크 프록시, 방화벽 등 환경 영향을 받을 수 있습니다.

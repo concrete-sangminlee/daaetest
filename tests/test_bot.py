@@ -462,6 +462,35 @@ def _raw_item(pid, *, post_date="2026.01.01"):
 
 
 class FetchAllNewNoticesTests(unittest.TestCase):
+    def test_fetch_uses_public_board_contract(self):
+        session = mock.Mock()
+        session.post.return_value.text = "{}"
+        session.post.return_value.json.return_value = {
+            "err": 0,
+            "list": [{"idx": "7", "category3": "pinup", "title": "공지", "post_date": "2026.12.02"}],
+        }
+        items = bot.fetch_notices(session, base_url=BASE_URL, page=2)
+        session.post.assert_called_once_with(
+            BASE_URL + "/rest/activities/getPosts",
+            json={"page": 2, "category": "notice", "search": ""},
+            timeout=15,
+        )
+        post = bot.normalize_notice(items[0], base_url=BASE_URL)
+        self.assertEqual((post["id"], post["ctype"], post["link"]), (7, "중요", BASE_URL + "/post/7"))
+
+    def test_upstream_error_with_empty_list_is_not_a_successful_poll(self):
+        session = mock.Mock()
+        session.post.return_value.text = "{}"
+        session.post.return_value.json.return_value = {"err": 1, "list": []}
+        with self.assertRaisesRegex(RuntimeError, "공지 API"):
+            bot.fetch_notices(session, base_url=BASE_URL)
+
+    def test_repeated_ordinary_page_is_reported_as_an_upstream_error(self):
+        scripted = _ScriptedPages({1: [_raw_item(5)], 2: [_raw_item(5)]})
+        with mock.patch.object(bot, "fetch_notices", side_effect=scripted):
+            with self.assertRaisesRegex(RuntimeError, "같은 목록"):
+                bot.fetch_all_new_notices(_FakeSession(), base_url=BASE_URL, seen_ids=set())
+
     def test_walks_all_new_pages_then_stops_on_empty(self):
         # 3 pages all-new, page 4 empty -> everything collected, stops on empty page.
         scripted = _ScriptedPages({
@@ -624,9 +653,7 @@ class PaginationRunTests(unittest.TestCase):
                     rc = bot.run(cfg)
 
             self.assertEqual(rc, 0)
-            # run() fetches page 1 once up front (init/test-latest view) and then the
-            # walker paginates from page 1: pages 1, 2, 3 (page 3 stopped it, no new ids).
-            self.assertEqual(scripted.requested_pages, [1, 1, 2, 3])
+            self.assertEqual(scripted.requested_pages, [1, 2, 3])
             # The walker itself reached page 3.
             self.assertIn(3, scripted.requested_pages)
             # Notified posts came from BOTH page 1 (id 20) and page 2 (ids 21, 22),
@@ -664,13 +691,99 @@ class PaginationRunTests(unittest.TestCase):
                 rc = bot.run(cfg)
 
             self.assertEqual(rc, 0)
-            # run() fetches page 1 once up front, then the walker: page 1 had a new id
-            # -> page 2 probed (empty) -> stop.
-            self.assertEqual(scripted.requested_pages, [1, 1, 2])
+            self.assertEqual(scripted.requested_pages, [1, 2])
             self.assertEqual([p["id"] for p in captured["posts"]], [101])
             loaded = bot.load_state(state_path)
             saved_seen = set(loaded["streams"][bot.make_stream_key(BASE_URL)]["seen_ids"])
             self.assertEqual(saved_seen, {100, 101})
+
+
+class DeliveryStateTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "state.json"
+        self.key = bot.make_stream_key(BASE_URL)
+        self.write_state({"seen_ids": [10], "paged_source": True})
+
+    def write_state(self, stream):
+        bot.save_state(self.path, {"version": 2, "streams": {self.key: stream}})
+
+    def stream(self):
+        return bot.load_state(self.path)["streams"][self.key]
+
+    def test_notion_only_failure_does_not_mark_notice_seen(self):
+        cfg = _make_config(state_path=self.path, notion_token="local", notion_page_id="page")
+        scripted = _ScriptedPages({1: [_raw_item(11), _raw_item(10)]})
+        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
+                mock.patch.object(bot, "send_to_notion", side_effect=RuntimeError("delivery failed")):
+            with self.assertRaisesRegex(RuntimeError, "Notion 전송 실패"):
+                bot.run(cfg)
+        self.assertEqual(self.stream()["seen_ids"], [10])
+        self.assertEqual([post["id"] for post in self.stream()["pending"]["Notion"]], [11])
+
+    def test_retry_resumes_only_failed_destination_even_when_notice_is_off_first_page(self):
+        cfg = _make_config(
+            state_path=self.path, slack_webhook_url="https://example/webhook",
+            notion_token="local", notion_page_id="page",
+        )
+        scripted = _ScriptedPages({1: [_raw_item(11), _raw_item(10)]})
+        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
+                mock.patch.object(bot, "send_slack_message") as slack, \
+                mock.patch.object(bot, "send_to_notion", side_effect=[RuntimeError("failure"), None]) as notion:
+            with self.assertRaisesRegex(RuntimeError, "Notion 전송 실패"):
+                bot.run(cfg)
+            self.assertEqual(list(self.stream()["pending"]), ["Notion"])
+            scripted.pages_by_num = {1: [_raw_item(10)]}
+            self.assertEqual(bot.run(cfg), 0)
+        self.assertEqual(slack.call_count, 1)
+        self.assertEqual(notion.call_count, 2)
+        self.assertEqual(notion.call_args.kwargs["posts"][0]["id"], 11)
+        self.assertEqual(self.stream()["seen_ids"], [11, 10])
+        self.assertNotIn("pending", self.stream())
+
+    def test_limit_defers_excess_until_next_run(self):
+        cfg = _make_config(state_path=self.path, slack_webhook_url="https://example/webhook", max_notify_per_run=1)
+        scripted = _ScriptedPages({1: [_raw_item(12), _raw_item(11), _raw_item(10)]})
+        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
+                mock.patch.object(bot, "send_slack_message") as sent:
+            bot.run(cfg)
+            self.assertEqual(self.stream()["seen_ids"], [11, 10])
+            self.assertEqual(self.stream()["pending"]["Slack"][0]["id"], 12)
+            bot.run(cfg)
+        self.assertIn("/post/11|", sent.call_args_list[0].kwargs["text"])
+        self.assertIn("/post/12|", sent.call_args_list[1].kwargs["text"])
+        self.assertEqual(self.stream()["seen_ids"], [12, 11, 10])
+        self.assertNotIn("pending", self.stream())
+
+    def test_existing_queue_can_retry_during_notice_api_outage(self):
+        queued = bot.normalize_notice(_raw_item(11), base_url=BASE_URL)
+        self.write_state({"seen_ids": [10], "paged_source": True, "pending": {"Notion": [queued]}})
+        cfg = _make_config(state_path=self.path, notion_token="local", notion_page_id="page")
+        with mock.patch.object(bot, "fetch_notices", side_effect=RuntimeError("site unavailable")), \
+                mock.patch.object(bot, "send_to_notion") as sent:
+            with self.assertRaisesRegex(RuntimeError, "공지 조회 실패"):
+                bot.run(cfg)
+        self.assertEqual(sent.call_args.kwargs["posts"], [queued])
+        self.assertEqual(self.stream()["seen_ids"], [11, 10])
+        self.assertNotIn("pending", self.stream())
+
+    def test_legacy_state_finds_missed_second_page_without_replaying_old_notices(self):
+        self.write_state({"seen_ids": [10], "updated_at": "2026-12-01T00:00:00+00:00"})
+        cfg = _make_config(state_path=self.path, slack_webhook_url="https://example/webhook")
+        scripted = _ScriptedPages({
+            1: [_raw_item(10, post_date="2026.12.01")],
+            2: [_raw_item(9, post_date="2026.11.10")],
+            3: [_raw_item(8, post_date="2026.09.01")],
+        })
+        with mock.patch.object(bot, "fetch_notices", side_effect=scripted), \
+                mock.patch.object(bot, "send_slack_message") as sent:
+            bot.run(cfg)
+        self.assertIn("/post/9|", sent.call_args.kwargs["text"])
+        self.assertNotIn("/post/10|", sent.call_args.kwargs["text"])
+        self.assertNotIn("/post/8|", sent.call_args.kwargs["text"])
+        self.assertEqual(self.key, BASE_URL + "/rest/activities/getNotices")
+        self.assertEqual(self.stream()["seen_ids"], [10, 9])
 
 
 class MainStringExitCodeTests(unittest.TestCase):

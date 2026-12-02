@@ -6,9 +6,9 @@ architecture.snu.ac.kr (SNU DAAE) 새 공지를 감지해 Slack/Notion으로 알
 - 기존 사이트는 WordPress였고 이 봇은 WordPress REST API(/wp-json/wp/v2/posts)를 사용했습니다.
 - 사이트가 SPA(Single Page App)로 전면 재구축되면서 /wp-json API가 사라졌고,
   새 공지 데이터는 아래 JSON API로 제공됩니다.
-      POST https://architecture.snu.ac.kr/rest/activities/getNotices
-      body: {"page": 1}
-      resp: {"err": 0, "list": [{"id", "category", "ctype", "title", "post_date"}, ...]}
+      POST https://architecture.snu.ac.kr/rest/activities/getPosts
+      body: {"page": 1, "category": "notice", "search": ""}
+      resp: {"err": 0, "list": [{"idx", "category3", "title", "post_date"}, ...]}
   글 링크는 https://architecture.snu.ac.kr/post/{id} 형식입니다.
 - post_date는 'YYYY.MM.DD'(날짜만, 시간 없음)이고 id는 날짜순으로 단조증가하지 않으므로,
   중복 알림 방지는 "이미 본 글 id 집합(seen_ids)"으로 처리합니다.
@@ -46,7 +46,9 @@ except ImportError:
 
 
 # 새 SPA 사이트의 공지 API. 같은 origin의 상대경로로 호출됩니다.
-NOTICES_PATH = "/rest/activities/getNotices"
+NOTICES_PATH = "/rest/activities/getPosts"
+# Keep the storage key stable across the API migration.
+NOTICE_STATE_PATH = "/rest/activities/getNotices"
 # 글 상세 페이지(SPA 클라이언트 라우트). 링크 생성에 사용합니다.
 POST_PATH = "/post"
 
@@ -111,16 +113,19 @@ def _post_link(base_url: str, post_id: int) -> str:
 
 def normalize_notice(item: Dict[str, Any], *, base_url: str) -> Dict[str, Any]:
     """
-    getNotices의 한 항목을 메시지 빌더가 쓰기 좋은 공통 형태로 변환합니다.
+    공지 한 항목을 메시지 빌더가 쓰기 좋은 공통 형태로 변환합니다.
     반환 키: id(int), title(str), link(str), post_date(str 'YYYY.MM.DD'), ctype(str)
     """
-    pid = int(item.get("id", 0))
+    pid = int(item.get("idx", item.get("id", 0)))
+    ctype = item.get("ctype", "")
+    if "category3" in item:
+        ctype = "중요" if item["category3"] == "pinup" else "일반"
     return {
         "id": pid,
         "title": _clean_text(str(item.get("title", ""))),
         "link": _post_link(base_url, pid) if pid else "",
         "post_date": str(item.get("post_date", "")).strip(),
-        "ctype": str(item.get("ctype", "")).strip(),
+        "ctype": str(ctype).strip(),
     }
 
 
@@ -140,6 +145,8 @@ def build_slack_summary_text(
     display_name = _slack_escape((feed_name or "").strip())
     display_name = display_name.replace("건축학과", "*건축학과*")
     header = f"{emoji} {display_name} 새 글 {count}개"
+    if is_test:
+        header = f"[TEST] {header}"
 
     lines = [header]
     for p in posts:
@@ -349,7 +356,7 @@ def build_failure_attachments(
     return [{"color": "#e01e5a", "blocks": blocks}]
 
 
-def _requests_session() -> requests.Session:
+def _requests_session(*, retry: bool = True) -> requests.Session:
     s = requests.Session()
     s.headers.update(
         {
@@ -358,6 +365,8 @@ def _requests_session() -> requests.Session:
             "Content-Type": "application/json",
         }
     )
+    if not retry:
+        return s
     # architecture.snu.ac.kr는 여러 IP로 라운드로빈되며 일부 IP(개편 test 서버)는
     # 외부 접속을 거부할 수 있습니다. 연결 실패 시 재시도하면 다른 IP로 재연결됩니다.
     retry = Retry(
@@ -382,11 +391,12 @@ def fetch_notices(
     timeout_sec: float = 15.0,
 ) -> List[Dict[str, Any]]:
     """
-    POST /rest/activities/getNotices 를 호출해 공지 목록(raw)을 반환합니다.
-    응답: {"err": 0, "list": [...]}  (list가 없으면 빈 리스트)
+    공지 목록 화면과 동일한 JSON 요청으로 한 페이지를 조회합니다.
     """
     url = base_url.rstrip("/") + NOTICES_PATH
-    resp = session.post(url, json={"page": page}, timeout=timeout_sec)
+    resp = session.post(
+        url, json={"page": page, "category": "notice", "search": ""}, timeout=timeout_sec
+    )
     resp.raise_for_status()
 
     # 이 API는 JSON 본문을 보내면서도 Content-Type을 text/html로 응답하므로
@@ -403,9 +413,13 @@ def fetch_notices(
     except ValueError as e:
         snippet = body[:200].replace("\n", " ")
         raise RuntimeError(f"공지 API 응답을 JSON으로 파싱하지 못했습니다: {e} / 응답 일부: {snippet!r}") from e
+    if not isinstance(data, dict) or data.get("err") != 0:
+        raise RuntimeError("공지 API가 성공 응답을 반환하지 않았습니다.")
     items = data.get("list")
-    if not isinstance(items, list):
-        raise RuntimeError(f"공지 API 응답에 'list'가 없습니다: {str(data)[:200]!r}")
+    if not isinstance(items, list) or any(
+        not isinstance(item, dict) or "idx" not in item for item in items
+    ):
+        raise RuntimeError("공지 API 응답의 'list'가 올바르지 않습니다.")
     return items
 
 
@@ -415,81 +429,35 @@ def fetch_all_new_notices(
     base_url: str,
     seen_ids: "set[int]",
     max_pages: int = MAX_FETCH_PAGES,
+    min_pages: int = 1,
     timeout_sec: float = 15.0,
 ) -> "tuple[List[Dict[str, Any]], List[int]]":
-    """
-    다운타임/버스트 이후 2페이지 이상 쌓인 새 공지를 놓치지 않도록,
-    page=1부터 시작해 새 글이 더 이상 없을 때까지 페이지를 이어서 조회합니다.
-
-    각 페이지에 대해:
-      - 기존 fetch_notices를 그대로 호출(HTML drift / JSON 파싱 실패 시
-        RuntimeError를 그대로 전파),
-      - normalize_notice로 정규화하고 id>0 항목만 취합,
-      - 지금까지 모은 정규화 공지(notices)와 current_ids(전 페이지 합집합)에 누적합니다.
-
-    다음 중 하나가 만족되면 페이지 조회를 멈춥니다.
-      1) raw 페이지가 비어 있음(더 이상 글이 없음),
-      2) 해당 페이지가 '새 글'을 하나도 기여하지 못함
-         (= 이 페이지의 id가 전부 이미 본 글(seen_ids)이거나 앞 페이지에서 이미
-            취합한 글(중복 고정 공지 등)뿐이므로, 더 깊은 페이지는 더 오래된 글이라
-            역시 이미 봤다고 간주),
-      3) max_pages에 도달(안전 상한).
-
-    가정: 이 API는 최신 글이 앞 페이지에 오는 안정적인 정렬을 유지합니다.
-    id는 단조증가하지 않고 1페이지에 고정(pinned) 공지가 섞일 수 있으므로,
-    '이 페이지가 기여한 새 글'은 seen_ids에도 없고 앞 페이지에서 이미 취합하지도
-    않은 id로만 계산합니다. 덕분에 이미 취합한 고정 공지가 다시 실린 페이지 때문에
-    불필요하게 한 페이지를 더 조회하는 일이 없습니다.
-    어떤 경우에도 max_pages 안전 상한이 종료를 보장합니다.
-
-    ※ 정렬 가정이 깨지면(최신 글이 뒤 페이지로 오는 등) 조건 2가 실제보다 일찍
-    참이 되어 오래됐지만 아직 안 본 글을 놓칠 수 있습니다. 이 봇이 다시 백로그를
-    놓치기 시작하면 '업스트림 API의 페이지 정렬이 바뀌었는지'를 가장 먼저 확인하세요.
-
-    반환: (조회한 모든 페이지의 정규화 공지 리스트, 전 페이지 current_ids 합집합)
-    """
+    """Collect unique notices until reaching a known page or the scan limit."""
     cap = max(1, int(max_pages))
-    all_notices: List[Dict[str, Any]] = []
-    all_current_ids: List[int] = []
-    accumulated_ids: "set[int]" = set()  # 페이지 간 중복(고정 공지 등) 제거용
+    collected: Dict[int, Dict[str, Any]] = {}
+    previous_regular_ids: set[int] = set()
 
     for page in range(1, cap + 1):
-        raw_items = fetch_notices(session, base_url=base_url, page=page, timeout_sec=timeout_sec)
-        if not raw_items:
-            # 더 이상 글이 없는 빈 페이지 → 종료.
+        items = fetch_notices(session, base_url=base_url, page=page, timeout_sec=timeout_sec)
+        if not items:
             break
 
-        page_notices = [
-            normalize_notice(it, base_url=base_url)
-            for it in raw_items
-            if int(it.get("id", 0)) > 0
-        ]
-        page_ids = [p["id"] for p in page_notices]
+        notices = [normalize_notice(item, base_url=base_url) for item in items]
+        regular_ids = {post["id"] for post in notices if post["ctype"] != "중요"}
+        if regular_ids and regular_ids == previous_regular_ids:
+            raise RuntimeError("공지 API가 서로 다른 페이지에 같은 목록을 반환했습니다.")
+        previous_regular_ids = regular_ids
 
-        # 페이지 간에 같은 글(예: 고정 공지)이 중복될 수 있으므로 id 기준으로 한 번만 취합.
-        # 이 페이지가 새로 추가한 id(앞 페이지에 없던 것)를 따로 모아 종료 판정에 씁니다.
-        newly_added_ids: "set[int]" = set()
-        for p in page_notices:
-            if p["id"] not in accumulated_ids:
-                accumulated_ids.add(p["id"])
-                all_notices.append(p)
-                all_current_ids.append(p["id"])
-                newly_added_ids.add(p["id"])
-
-        # 이 페이지가 '새 글'을 실제로 기여했을 때만 다음 페이지를 조회합니다.
-        # '기여한 새 글'은 seen_ids에 없으면서(=아직 못 본) 앞선 페이지에서 이미
-        # 취합하지도 않은(=accumulated_ids에 없던) id입니다.
-        # accumulated_ids는 이 페이지의 항목까지 이미 반영된 상태이므로, 그 차집합을
-        # 다시 계산하는 대신 위 취합 루프에서 이 페이지가 새로 추가한 id가 있었는지로 판정합니다.
-        # 이렇게 하면 page_ids만 보던 기존 방식과 달리, 앞 페이지에서 이미 모은 고정(pinned)
-        # 공지가 아직 seen_ids에 없다는 이유만으로 다음 페이지를 한 번 더 조회하는 낭비를 없앱니다.
-        contributed_new = any(
-            pid in newly_added_ids and pid not in seen_ids for pid in page_ids
-        )
-        if not contributed_new:
+        new_ids = {post["id"] for post in notices if post["id"] > 0} - collected.keys() - seen_ids
+        for post in notices:
+            if post["id"] > 0:
+                collected.setdefault(post["id"], post)
+        if page >= min_pages and not new_ids:
             break
+    else:
+        print(f"[WARN] 공지 조회가 안전 상한({cap}페이지)에 도달했습니다.", file=sys.stderr)
 
-    return all_notices, all_current_ids
+    return list(collected.values()), list(collected)
 
 
 def send_slack_message(
@@ -514,9 +482,12 @@ def send_slack_message(
     if username:
         payload["username"] = username
 
-    resp = session.post(webhook_url, json=payload, timeout=timeout_sec)
-    if not (200 <= resp.status_code < 300):
-        raise RuntimeError(f"Slack webhook 실패: HTTP {resp.status_code} / body={resp.text[:300]!r}")
+    try:
+        resp = session.post(webhook_url, json=payload, timeout=timeout_sec, allow_redirects=False)
+    except requests.RequestException as error:
+        raise RuntimeError(f"Slack webhook 연결 실패 ({type(error).__name__})") from None
+    if not 200 <= resp.status_code < 300:
+        raise RuntimeError(f"Slack webhook 실패: HTTP {resp.status_code}")
 
 
 def send_failure_notification(
@@ -653,7 +624,7 @@ def send_to_notion(
 
 
 def make_stream_key(base_url: str) -> str:
-    return f"{base_url.rstrip('/')}{NOTICES_PATH}"
+    return f"{base_url.rstrip('/')}{NOTICE_STATE_PATH}"
 
 
 def load_state(path: Path) -> Dict[str, Any]:
@@ -774,14 +745,6 @@ def _require(cond: bool, msg: str) -> None:
 
 
 def run(cfg: Config) -> int:
-    # dry-run 경로는 네트워크 세션이 필요 없으므로, 실제 전송이 필요한 시점에만 세션을 만듭니다.
-    _session_holder: List[requests.Session] = []
-
-    def get_session() -> requests.Session:
-        if not _session_holder:
-            _session_holder.append(_requests_session())
-        return _session_holder[0]
-
     # ── Ping 모드 ──
     if cfg.ping:
         text = f"[PING] {cfg.alert_feed_name} 알림 봇 연결 테스트"
@@ -791,7 +754,7 @@ def run(cfg: Config) -> int:
             return 0
         _require(bool(cfg.slack_webhook_url), "SLACK_WEBHOOK_URL이 필요합니다.")
         send_slack_message(
-            get_session(),
+            _requests_session(retry=False),
             webhook_url=str(cfg.slack_webhook_url),
             text=text,
             attachments=attachments,
@@ -810,7 +773,7 @@ def run(cfg: Config) -> int:
             return 0
         _require(bool(cfg.slack_webhook_url), "SLACK_WEBHOOK_URL이 필요합니다.")
         send_slack_message(
-            get_session(),
+            _requests_session(retry=False),
             webhook_url=str(cfg.slack_webhook_url),
             text=text,
             attachments=attachments,
@@ -823,150 +786,178 @@ def run(cfg: Config) -> int:
     stream_key = make_stream_key(cfg.base_url)
     state = load_state(cfg.state_path)
     streams = state.setdefault("streams", {})
-    stream = streams.get(stream_key)
+    existing_stream = streams.get(stream_key)
+    stream = existing_stream if existing_stream is not None else {}
+    pending = stream.get("pending", {})
+    seen_ids = {int(post_id) for post_id in stream.get("seen_ids", [])}
+    targets = []
+    if cfg.slack_webhook_url:
+        targets.append("Slack")
+    if cfg.notion_token and cfg.notion_page_id:
+        targets.append("Notion")
 
-    def notify(posts: List[Dict[str, Any]], *, is_test: bool) -> None:
-        slack_text = build_slack_summary_text(posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test)
-        slack_attachments = build_slack_attachments(posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test, base_url=cfg.base_url)
+    slack_on = "on" if "Slack" in targets else "off"
+    notion_on = "on" if "Notion" in targets else "off"
+    print(f"[INFO] 활성 알림 채널: Slack={slack_on}, Notion={notion_on}")
 
-        # 이번 실행에서 실제로 어떤 채널이 활성인지 로그로 남겨, '노션에 가게 되어 있나?'를
-        # 실행 로그만 보고 바로 확인할 수 있게 합니다. Notion은 토큰/페이지ID가 '둘 다' 있어야 on.
-        slack_on = "on" if cfg.slack_webhook_url else "off"
-        notion_on = "on" if (cfg.notion_token and cfg.notion_page_id) else "off"
-        print(f"[INFO] 활성 알림 채널: Slack={slack_on}, Notion={notion_on}")
-
-        if cfg.dry_run:
-            print(slack_text)
-            if cfg.notion_token and cfg.notion_page_id:
-                print(f"[DRY-RUN] Notion 전송: {len(posts)}개 글")
-            return
-
-        if cfg.slack_webhook_url:
-            send_slack_message(
-                get_session(),
-                webhook_url=str(cfg.slack_webhook_url),
-                text=slack_text,
-                attachments=slack_attachments,
-                channel=cfg.slack_channel,
-                username=cfg.slack_username,
-            )
-
-        if cfg.notion_token and cfg.notion_page_id:
-            try:
-                send_to_notion(
-                    token=str(cfg.notion_token),
-                    page_id=str(cfg.notion_page_id),
-                    posts=posts,
-                    feed_name=cfg.alert_feed_name,
-                    emoji=cfg.alert_emoji,
-                    is_test=is_test,
-                    dry_run=cfg.dry_run,
-                )
-            except Exception as e:
-                print(f"[WARN] Notion 전송 실패 (Slack은 정상 전송됨): {e}", file=sys.stderr)
-        elif cfg.notion_token or cfg.notion_page_id:
-            print("[WARN] Notion 전송 스킵: NOTION_TOKEN과 NOTION_PAGE_ID 둘 다 설정되어야 합니다.", file=sys.stderr)
-
-    # 알림 대상이 하나도 없으면(실전 실행에서 Slack/Notion 모두 미설정) 조용히 종료하지 않고
-    # 명시적으로 실패시켜 '알람이 안 오는' 무음 장애를 눈에 보이게 만듭니다. dry-run은 예외.
-    has_notion_target = bool(cfg.notion_token and cfg.notion_page_id)
     if not cfg.dry_run and not cfg.init_only:
+        _require(bool(targets), "SLACK_WEBHOOK_URL(또는 Notion 설정)이 없어 알림을 보낼 수 없습니다.")
         _require(
-            bool(cfg.slack_webhook_url) or has_notion_target,
-            "SLACK_WEBHOOK_URL(또는 Notion 설정)이 없어 알림을 보낼 수 없습니다.",
+            bool(cfg.notion_token) == bool(cfg.notion_page_id),
+            "NOTION_TOKEN과 NOTION_PAGE_ID를 함께 설정해야 합니다.",
         )
 
-    # 현재 공지 목록 조회(정규화).
-    # test-latest / init / 최초 실행 경로는 '현재 화면(1페이지)'만 필요하므로 page=1만 조회하며,
-    # 이들 경로의 동작은 예전과 동일합니다. 실제 알림 경로에서만 아래에서
-    # fetch_all_new_notices로 새 글이 없어질 때까지 여러 페이지를 이어서 조회합니다.
-    raw_items = fetch_notices(get_session(), base_url=cfg.base_url, page=1)
-    notices = [normalize_notice(it, base_url=cfg.base_url) for it in raw_items if int(it.get("id", 0)) > 0]
-    current_ids = [p["id"] for p in notices]
+    def preview(posts: List[Dict[str, Any]], *, is_test: bool) -> None:
+        print(build_slack_summary_text(
+            posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test
+        ))
 
-    # ── 테스트 모드: 상태 저장 없이 최신 글 1건을 [TEST]로 전송 ──
-    if cfg.test_latest:
-        if not notices:
-            text = "[TEST] 최신 글 조회 결과: 게시물이 없습니다."
-            if cfg.dry_run:
-                print(text)
-                return 0
-            _require(bool(cfg.slack_webhook_url), "SLACK_WEBHOOK_URL이 필요합니다. (dry-run이면 필요 없음)")
-            send_slack_message(get_session(), webhook_url=str(cfg.slack_webhook_url), text=text, channel=cfg.slack_channel, username=cfg.slack_username)
-            return 0
-        # 목록 첫 항목은 '중요(고정)' 공지일 수 있어, id가 가장 큰(가장 최근 생성) 글을 최신으로 사용
-        latest = max(notices, key=lambda p: p["id"])
-        notify([latest], is_test=True)
-        return 0
+    def deliver(target: str, posts: List[Dict[str, Any]], *, is_test: bool = False) -> None:
+        if target == "Slack":
+            send_slack_message(
+                _requests_session(retry=False),
+                webhook_url=str(cfg.slack_webhook_url),
+                text=build_slack_summary_text(
+                    posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test
+                ),
+                attachments=build_slack_attachments(
+                    posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji,
+                    is_test=is_test, base_url=cfg.base_url,
+                ),
+                channel=cfg.slack_channel, username=cfg.slack_username,
+            )
+        else:
+            send_to_notion(
+                token=str(cfg.notion_token), page_id=str(cfg.notion_page_id), posts=posts,
+                feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test,
+            )
 
-    # ── init 모드 / 최초 실행(상태 없음, send_on_first_run=False): 기준점만 저장 ──
-    if cfg.init_only or (stream is None and not cfg.send_on_first_run):
-        mode = "초기화" if cfg.init_only else "최초 실행"
-        if cfg.dry_run:
-            print(f"[DRY-RUN] {mode}: 현재 공지 {len(current_ids)}건을 기준점으로 저장할 예정(상태 저장 안 함).")
-            return 0
-        streams[stream_key] = {
-            "seen_ids": _prune_seen_ids(current_ids),
-            "updated_at": _utc_now_iso(),
-        }
+    def persist() -> None:
+        stream["seen_ids"] = _prune_seen_ids(list(seen_ids))
+        if pending:
+            stream["pending"] = pending
+        else:
+            stream.pop("pending", None)
+        stream["updated_at"] = _utc_now_iso()
+        streams[stream_key] = stream
         save_state(cfg.state_path, state)
-        print(f"[OK] {mode}: 현재 공지 {len(current_ids)}건을 기준점으로 저장했습니다. 이후부터 새 글만 알림됩니다.")
-        print(f"      state: {cfg.state_path}")
+
+    def report_delivery(target: str, count: int, *, remaining: int = 0) -> None:
+        message = f"{target} 전송 완료: {count}건, 대기 {remaining}건."
+        print(f"[OK] {message}")
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            print(f"::notice title=Delivery confirmed::{message}")
+
+    def post_order(post: Dict[str, Any]) -> tuple[str, int]:
+        return post["post_date"], post["id"]
+
+    session = _requests_session()
+    initialize = cfg.init_only or (existing_stream is None and not cfg.send_on_first_run)
+    if cfg.test_latest or initialize:
+        items = fetch_notices(session, base_url=cfg.base_url)
+        notices = [normalize_notice(item, base_url=cfg.base_url) for item in items]
+        notices = [post for post in notices if post["id"] > 0]
+
+        if cfg.test_latest:
+            if not notices:
+                print("[TEST] 최신 글 조회 결과: 게시물이 없습니다.")
+                return 0
+            latest = [max(notices, key=post_order)]
+            if cfg.dry_run:
+                preview(latest, is_test=True)
+            else:
+                for target in targets:
+                    deliver(target, latest, is_test=True)
+                    report_delivery(target, len(latest))
+            return 0
+
+        if cfg.dry_run:
+            print(f"[DRY-RUN] 현재 공지 {len(notices)}건을 기준점으로 저장할 예정입니다.")
+            return 0
+        _require(not pending, "미전송 공지가 남아 있어 상태를 초기화할 수 없습니다.")
+        seen_ids = {post["id"] for post in notices}
+        ordinary_dates = [post["post_date"] for post in notices if post["ctype"] != "중요"]
+        stream["notification_floor"] = min(ordinary_dates, default="")
+        stream["paged_source"] = True
+        persist()
+        print(f"[OK] 현재 공지 {len(notices)}건을 기준점으로 저장했습니다. 상태: {cfg.state_path}")
         return 0
 
-    # ── 새 글 판별 ──
-    if stream is None:
-        # send_on_first_run=True: 가장 최근 글 몇 개를 보내고 전체를 seen으로 저장
-        seen_ids: set[int] = set()
-    else:
-        seen_ids = set(int(x) for x in stream.get("seen_ids", []))
+    known_ids = seen_ids | {post["id"] for queue in pending.values() for post in queue}
+    migrate = existing_stream is not None and not stream.get("paged_source")
+    updated_at = stream.get("updated_at")
+    floor = stream.get("notification_floor", "")
+    if migrate and updated_at:
+        cutoff = datetime.fromisoformat(updated_at).astimezone(_KST) - timedelta(days=45)
+        floor = cutoff.strftime("%Y.%m.%d")
 
-    # 다운타임/버스트로 2페이지 이상 새 글이 쌓였을 수 있으므로, 실제 알림 경로에서는
-    # seen_ids 기준으로 새 글이 없어질 때까지 페이지를 이어서 조회합니다.
-    # (page=1만 조회하던 기존 동작은 단일 페이지 시나리오에서 결과가 동일합니다.)
-    #
-    # NOTE(의도된 tradeoff, FEAT-001): 위에서 init/test-latest/최초 실행 공용 뷰를 만들기
-    # 위해 page=1을 이미 한 번 조회했고, 여기서 walker가 다시 page=1부터 시작하므로 실제
-    # 알림 경로는 매 실행 page=1을 두 번 조회합니다. 위의 선(先)조회 결과를 walker의 첫
-    # 페이지로 넘겨 중복을 없앨 수도 있지만, 그러면 walker 시그니처와 init/최초 실행/
-    # test-latest 경로의 흐름이 복잡해집니다. 소스가 rate-sensitive해지지 않는 한 이 중복은
-    # 그대로 두는 것이 코드가 더 읽기 쉽다는 판단으로 FEAT-001에서 명시적으로 수용했습니다.
-    notices, current_ids = fetch_all_new_notices(
-        get_session(), base_url=cfg.base_url, seen_ids=seen_ids
+    poll_error = None
+    try:
+        notices, _ = fetch_all_new_notices(
+            session, base_url=cfg.base_url, seen_ids=known_ids,
+            min_pages=3 if migrate else 1,
+        )
+    except (requests.RequestException, RuntimeError, ValueError) as error:
+        if cfg.dry_run or not pending:
+            raise
+        poll_error = error
+        notices = []
+    new_posts = sorted(
+        (post for post in notices
+         if post["id"] not in known_ids and post["post_date"] >= floor),
+        key=post_order,
     )
 
-    new_posts = [p for p in notices if p["id"] not in seen_ids]
-    # 오래된 것부터(날짜, id) 정렬 — 날짜 동일/누락 시 id로 안정 정렬
-    new_posts.sort(key=lambda p: (p["post_date"], p["id"]))
-
-    if not new_posts:
-        # 변화 없음: seen 목록만 최신 상태로 유지(고정공지 회전 등에 견고)
-        if stream is not None and not cfg.dry_run:
-            stream["seen_ids"] = _prune_seen_ids(list(seen_ids | set(current_ids)))
-            stream["updated_at"] = _utc_now_iso()
-            streams[stream_key] = stream
-            save_state(cfg.state_path, state)
-        return 0
-
-    # 한 번에 너무 많으면 가장 최근 max_notify_per_run개만 전송(전부 seen 처리하여 재알림 방지)
-    cap = max(1, cfg.max_notify_per_run)
-    to_send = new_posts[-cap:] if len(new_posts) > cap else new_posts
-    if len(new_posts) > cap:
-        print(f"[INFO] 새 글 {len(new_posts)}건 중 최근 {cap}건만 전송합니다(나머지는 알림 생략).", file=sys.stderr)
-
-    notify(to_send, is_test=False)
-
+    # Slack 및 Notion의 블록 수 제한과 전송량 설정을 함께 지킵니다.
+    cap = max(1, min(cfg.max_notify_per_run, 45))
     if cfg.dry_run:
-        # 미리보기: 상태를 변경하지 않습니다.
-        print(f"[DRY-RUN] 새 글 {len(to_send)}건(상태 저장 안 함).")
+        preview_posts = {post["id"]: post for queue in pending.values() for post in queue}
+        preview_posts.update({post["id"]: post for post in new_posts})
+        if preview_posts:
+            batch = sorted(preview_posts.values(), key=post_order)[:cap]
+            preview(batch, is_test=False)
+            print(f"[DRY-RUN] 전송 대기 {len(preview_posts)}건, 이번 실행 최대 {cap}건.")
+        else:
+            print("[DRY-RUN] 전송 대기 중인 새 공지가 없습니다.")
         return 0
 
-    streams[stream_key] = {
-        "seen_ids": _prune_seen_ids(list(seen_ids | set(current_ids))),
-        "updated_at": _utc_now_iso(),
-    }
-    save_state(cfg.state_path, state)
-    print(f"[OK] 전송 완료: 새 글 {len(to_send)}건 알림, seen {len(streams[stream_key]['seen_ids'])}건 저장.")
+    failures = []
+    if poll_error is None:
+        stream["notification_floor"] = floor
+        stream["paged_source"] = True
+        if new_posts:
+            for target in targets:
+                queue = pending.setdefault(target, [])
+                queue.extend(new_posts)
+                queue.sort(key=post_order)
+        if new_posts or migrate or not updated_at or updated_at[:10] != _utc_now_iso()[:10]:
+            persist()
+        print(f"[OK] 공지 조회 완료: 새 공지 {len(new_posts)}건.")
+    else:
+        failures.append(f"공지 조회 실패: {poll_error}")
+
+    for target in pending.copy():
+        if target not in targets:
+            failures.append(f"{target} 설정이 없어 대기 중인 공지를 전송할 수 없습니다.")
+            continue
+        queue = pending[target]
+        batch = queue[:cap]
+        try:
+            deliver(target, batch)
+        except Exception as error:
+            failures.append(f"{target} 전송 실패: {error}")
+            continue
+
+        del queue[:cap]
+        if not queue:
+            del pending[target]
+        still_queued = {post["id"] for posts in pending.values() for post in posts}
+        seen_ids.update(post["id"] for post in batch if post["id"] not in still_queued)
+        persist()
+        report_delivery(target, len(batch), remaining=len(queue))
+
+    if failures:
+        raise RuntimeError(" / ".join(failures))
     return 0
 
 
@@ -977,7 +968,7 @@ def _report_failure(cfg: Optional[Config], prefix: str, error: BaseException) ->
     if cfg is None or cfg.dry_run or not cfg.slack_webhook_url:
         return
     try:
-        session = _requests_session()
+        session = _requests_session(retry=False)
         send_failure_notification(session, cfg=cfg, error_summary=str(error))
     except Exception as e:  # noqa: BLE001 - 실패 알림 실패가 원래 오류를 가리지 않도록.
         print(f"[WARN] 실패 알림 처리 중 추가 오류: {e}", file=sys.stderr)
