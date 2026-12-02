@@ -829,6 +829,12 @@ def run(cfg: Config) -> int:
         slack_text = build_slack_summary_text(posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test)
         slack_attachments = build_slack_attachments(posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test, base_url=cfg.base_url)
 
+        # 이번 실행에서 실제로 어떤 채널이 활성인지 로그로 남겨, '노션에 가게 되어 있나?'를
+        # 실행 로그만 보고 바로 확인할 수 있게 합니다. Notion은 토큰/페이지ID가 '둘 다' 있어야 on.
+        slack_on = "on" if cfg.slack_webhook_url else "off"
+        notion_on = "on" if (cfg.notion_token and cfg.notion_page_id) else "off"
+        print(f"[INFO] 활성 알림 채널: Slack={slack_on}, Notion={notion_on}")
+
         if cfg.dry_run:
             print(slack_text)
             if cfg.notion_token and cfg.notion_page_id:
