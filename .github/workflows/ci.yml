@@ -32,3 +32,30 @@ jobs:
 
       - name: Run offline unit tests
         run: python -m unittest discover -s tests -v
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # 린터만 설치합니다. requirements.txt(서드파티 런타임 의존성)는 설치하지 않으며,
+      # mypy는 --ignore-missing-imports로 requests/dotenv/notion_client 미설치를 허용합니다.
+      - name: Install linters
+        run: pip install ruff black mypy
+
+      - name: Ruff (lint + import order)
+        run: ruff check bot.py tests/
+
+      - name: Black (format check)
+        run: black --check bot.py tests/
+
+      - name: Mypy (type check)
+        run: mypy --ignore-missing-imports bot.py

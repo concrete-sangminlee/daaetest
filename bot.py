@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import requests
+from dotenv import load_dotenv
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-from dotenv import load_dotenv
 
 try:
     from notion_client import Client
@@ -188,10 +188,12 @@ def build_slack_attachments(
     blocks: List[Dict[str, Any]] = []
 
     # ── Header + Subtitle ──
-    blocks.append({
-        "type": "section",
-        "text": {"type": "mrkdwn", "text": f"{header}\n{subtitle}"},
-    })
+    blocks.append(
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"{header}\n{subtitle}"},
+        }
+    )
     blocks.append({"type": "divider"})
 
     # ── Posts (인용 스타일 + Primary 버튼) ──
@@ -238,37 +240,54 @@ def build_slack_attachments(
 
     # ── 전체 공지사항 보기 버튼 ──
     if base_url:
-        blocks.append({
-            "type": "actions",
-            "elements": [{
-                "type": "button",
-                "text": {"type": "plain_text", "text": "📋  전체 공지사항 보기", "emoji": True},
-                "url": base_url.rstrip("/") + "/posts/notice",
-                "action_id": "view_all_posts",
-            }],
-        })
+        blocks.append(
+            {
+                "type": "actions",
+                "elements": [
+                    {
+                        "type": "button",
+                        "text": {
+                            "type": "plain_text",
+                            "text": "📋  전체 공지사항 보기",
+                            "emoji": True,
+                        },
+                        "url": base_url.rstrip("/") + "/posts/notice",
+                        "action_id": "view_all_posts",
+                    }
+                ],
+            }
+        )
 
     # ── 브랜딩 푸터 ──
     now_kst = datetime.now(_KST)
     ts = f"{now_kst.year}. {now_kst.month:02d}. {now_kst.day:02d}  {now_kst.strftime('%H:%M')} KST"
-    blocks.append({
-        "type": "context",
-        "elements": [{"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}],
-    })
+    blocks.append(
+        {
+            "type": "context",
+            "elements": [
+                {"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}
+            ],
+        }
+    )
 
     return [{"color": "#003876", "blocks": blocks}]
 
 
-def build_ping_attachments(*, feed_name: str, base_url: str = "") -> List[Dict[str, Any]]:
+def build_ping_attachments(
+    *, feed_name: str, base_url: str = ""
+) -> List[Dict[str, Any]]:
     """Slack 연결 확인용 ping 메시지. 그린 컬러바(#2eb67d)."""
     now_kst = datetime.now(_KST)
     ts = f"{now_kst.year}. {now_kst.month:02d}. {now_kst.day:02d}  {now_kst.strftime('%H:%M')} KST"
 
     site_domain = (
         base_url.replace("https://", "").replace("http://", "").rstrip("/")
-        if base_url else ""
+        if base_url
+        else ""
     )
-    status_line = f"✅  *연결 상태 정상*\n{feed_name} 알림 봇이 정상적으로 작동 중입니다."
+    status_line = (
+        f"✅  *연결 상태 정상*\n{feed_name} 알림 봇이 정상적으로 작동 중입니다."
+    )
     if site_domain:
         status_line += f"\n🔗  대상 사이트: {site_domain}"
 
@@ -279,7 +298,9 @@ def build_ping_attachments(*, feed_name: str, base_url: str = "") -> List[Dict[s
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}],
+            "elements": [
+                {"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}
+            ],
         },
     ]
 
@@ -290,16 +311,21 @@ def build_ping_attachments(*, feed_name: str, base_url: str = "") -> List[Dict[s
 MAX_ERROR_SUMMARY_CHARS = 500
 
 
-def build_heartbeat_attachments(*, feed_name: str, base_url: str = "") -> List[Dict[str, Any]]:
+def build_heartbeat_attachments(
+    *, feed_name: str, base_url: str = ""
+) -> List[Dict[str, Any]]:
     """정기 생존 신호(heartbeat)용 메시지. ping과 동일한 그린 컬러바(#2eb67d)."""
     now_kst = datetime.now(_KST)
     ts = f"{now_kst.year}. {now_kst.month:02d}. {now_kst.day:02d}  {now_kst.strftime('%H:%M')} KST"
 
     site_domain = (
         base_url.replace("https://", "").replace("http://", "").rstrip("/")
-        if base_url else ""
+        if base_url
+        else ""
     )
-    status_line = f"💓  *정상 동작 중*\n{feed_name} 알림 봇이 예정대로 실행되고 있습니다."
+    status_line = (
+        f"💓  *정상 동작 중*\n{feed_name} 알림 봇이 예정대로 실행되고 있습니다."
+    )
     if site_domain:
         status_line += f"\n🔗  대상 사이트: {site_domain}"
 
@@ -310,7 +336,9 @@ def build_heartbeat_attachments(*, feed_name: str, base_url: str = "") -> List[D
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}],
+            "elements": [
+                {"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}
+            ],
         },
     ]
 
@@ -349,7 +377,9 @@ def build_failure_attachments(
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}],
+            "elements": [
+                {"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}
+            ],
         },
     ]
 
@@ -395,7 +425,9 @@ def fetch_notices(
     """
     url = base_url.rstrip("/") + NOTICES_PATH
     resp = session.post(
-        url, json={"page": page, "category": "notice", "search": ""}, timeout=timeout_sec
+        url,
+        json={"page": page, "category": "notice", "search": ""},
+        timeout=timeout_sec,
     )
     resp.raise_for_status()
 
@@ -412,7 +444,9 @@ def fetch_notices(
         data = resp.json()
     except ValueError as e:
         snippet = body[:200].replace("\n", " ")
-        raise RuntimeError(f"공지 API 응답을 JSON으로 파싱하지 못했습니다: {e} / 응답 일부: {snippet!r}") from e
+        raise RuntimeError(
+            f"공지 API 응답을 JSON으로 파싱하지 못했습니다: {e} / 응답 일부: {snippet!r}"
+        ) from e
     if not isinstance(data, dict) or data.get("err") != 0:
         raise RuntimeError("공지 API가 성공 응답을 반환하지 않았습니다.")
     items = data.get("list")
@@ -438,24 +472,35 @@ def fetch_all_new_notices(
     previous_regular_ids: set[int] = set()
 
     for page in range(1, cap + 1):
-        items = fetch_notices(session, base_url=base_url, page=page, timeout_sec=timeout_sec)
+        items = fetch_notices(
+            session, base_url=base_url, page=page, timeout_sec=timeout_sec
+        )
         if not items:
             break
 
         notices = [normalize_notice(item, base_url=base_url) for item in items]
         regular_ids = {post["id"] for post in notices if post["ctype"] != "중요"}
         if regular_ids and regular_ids == previous_regular_ids:
-            raise RuntimeError("공지 API가 서로 다른 페이지에 같은 목록을 반환했습니다.")
+            raise RuntimeError(
+                "공지 API가 서로 다른 페이지에 같은 목록을 반환했습니다."
+            )
         previous_regular_ids = regular_ids
 
-        new_ids = {post["id"] for post in notices if post["id"] > 0} - collected.keys() - seen_ids
+        new_ids = (
+            {post["id"] for post in notices if post["id"] > 0}
+            - collected.keys()
+            - seen_ids
+        )
         for post in notices:
             if post["id"] > 0:
                 collected.setdefault(post["id"], post)
         if page >= min_pages and not new_ids:
             break
     else:
-        print(f"[WARN] 공지 조회가 안전 상한({cap}페이지)에 도달했습니다.", file=sys.stderr)
+        print(
+            f"[WARN] 공지 조회가 안전 상한({cap}페이지)에 도달했습니다.",
+            file=sys.stderr,
+        )
 
     return list(collected.values()), list(collected)
 
@@ -483,9 +528,13 @@ def send_slack_message(
         payload["username"] = username
 
     try:
-        resp = session.post(webhook_url, json=payload, timeout=timeout_sec, allow_redirects=False)
+        resp = session.post(
+            webhook_url, json=payload, timeout=timeout_sec, allow_redirects=False
+        )
     except requests.RequestException as error:
-        raise RuntimeError(f"Slack webhook 연결 실패 ({type(error).__name__})") from None
+        raise RuntimeError(
+            f"Slack webhook 연결 실패 ({type(error).__name__})"
+        ) from None
     if not 200 <= resp.status_code < 300:
         raise RuntimeError(f"Slack webhook 실패: HTTP {resp.status_code}")
 
@@ -519,7 +568,10 @@ def send_failure_notification(
             username=cfg.slack_username,
         )
     except Exception as e:  # noqa: BLE001 - best-effort, must not mask original error
-        print(f"[WARN] 실패 알림 전송에 실패했습니다(원래 오류는 별도 출력됨): {e}", file=sys.stderr)
+        print(
+            f"[WARN] 실패 알림 전송에 실패했습니다(원래 오류는 별도 출력됨): {e}",
+            file=sys.stderr,
+        )
 
 
 def _normalize_notion_page_id(page_id_or_url: str) -> str:
@@ -531,7 +583,9 @@ def _normalize_notion_page_id(page_id_or_url: str) -> str:
         parts = s.split("-")
         if parts:
             page_id = parts[-1]
-            if len(page_id) == 32 and all(c in "0123456789abcdef" for c in page_id.lower()):
+            if len(page_id) == 32 and all(
+                c in "0123456789abcdef" for c in page_id.lower()
+            ):
                 return page_id
     s = s.replace("-", "")
     if len(s) == 32 and all(c in "0123456789abcdef" for c in s.lower()):
@@ -551,7 +605,9 @@ def send_to_notion(
 ) -> None:
     """Notion 페이지에 새 글 목록을 callout 블록으로 추가합니다."""
     if Client is None:
-        raise RuntimeError("notion-client 라이브러리가 설치되지 않았습니다. pip install notion-client")
+        raise RuntimeError(
+            "notion-client 라이브러리가 설치되지 않았습니다. pip install notion-client"
+        )
 
     if dry_run:
         print(f"[DRY-RUN] Notion 전송: {len(posts)}개 글")
@@ -569,11 +625,15 @@ def send_to_notion(
     if is_test:
         header_text = f"[TEST] {header_text}"
 
-    blocks.append({
-        "object": "block",
-        "type": "heading_2",
-        "heading_2": {"rich_text": [{"type": "text", "text": {"content": header_text}}]},
-    })
+    blocks.append(
+        {
+            "object": "block",
+            "type": "heading_2",
+            "heading_2": {
+                "rich_text": [{"type": "text", "text": {"content": header_text}}]
+            },
+        }
+    )
     blocks.append({"object": "block", "type": "divider", "divider": {}})
 
     for idx, p in enumerate(posts):
@@ -585,32 +645,40 @@ def send_to_notion(
             {"type": "text", "text": {"content": title}, "annotations": {"bold": True}}
         ]
         if date_str:
-            rich_text_parts.append({
-                "type": "text",
-                "text": {"content": f"\n📅 {date_str}"},
-                "annotations": {"bold": False},
-            })
+            rich_text_parts.append(
+                {
+                    "type": "text",
+                    "text": {"content": f"\n📅 {date_str}"},
+                    "annotations": {"bold": False},
+                }
+            )
         if link:
-            rich_text_parts.append({
-                "type": "text",
-                "text": {"content": "\n🔗 "},
-                "annotations": {"bold": False},
-            })
-            rich_text_parts.append({
-                "type": "text",
-                "text": {"content": "원문 보기", "link": {"url": link}},
-                "annotations": {"bold": False},
-            })
+            rich_text_parts.append(
+                {
+                    "type": "text",
+                    "text": {"content": "\n🔗 "},
+                    "annotations": {"bold": False},
+                }
+            )
+            rich_text_parts.append(
+                {
+                    "type": "text",
+                    "text": {"content": "원문 보기", "link": {"url": link}},
+                    "annotations": {"bold": False},
+                }
+            )
 
-        blocks.append({
-            "object": "block",
-            "type": "callout",
-            "callout": {
-                "rich_text": rich_text_parts,
-                "icon": {"emoji": "📰"},
-                "color": "blue",
-            },
-        })
+        blocks.append(
+            {
+                "object": "block",
+                "type": "callout",
+                "callout": {
+                    "rich_text": rich_text_parts,
+                    "icon": {"emoji": "📰"},
+                    "color": "blue",
+                },
+            }
+        )
         if idx < len(posts) - 1:
             blocks.append({"object": "block", "type": "divider", "divider": {}})
 
@@ -644,10 +712,16 @@ def load_state(path: Path) -> Dict[str, Any]:
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError, ValueError) as e:
-        print(f"[WARN] state.json을 읽을 수 없어 기본값으로 시작합니다: {e}", file=sys.stderr)
+        print(
+            f"[WARN] state.json을 읽을 수 없어 기본값으로 시작합니다: {e}",
+            file=sys.stderr,
+        )
         return default
     if not isinstance(data, dict):
-        print(f"[WARN] state.json 형식이 올바르지 않아 기본값으로 시작합니다(최상위가 dict 아님): {type(data).__name__}", file=sys.stderr)
+        print(
+            f"[WARN] state.json 형식이 올바르지 않아 기본값으로 시작합니다(최상위가 dict 아님): {type(data).__name__}",
+            file=sys.stderr,
+        )
         return default
     if not isinstance(data.get("streams"), dict):
         data["streams"] = {}
@@ -657,7 +731,9 @@ def load_state(path: Path) -> Dict[str, Any]:
 def save_state(path: Path, state: Dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = Path(str(path) + ".tmp")
-    tmp_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     tmp_path.replace(path)
 
 
@@ -740,17 +816,44 @@ def build_config_from_env_and_args(args: argparse.Namespace) -> Config:
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="architecture.snu.ac.kr(SNU DAAE) 새 공지 -> Slack/Notion 알림")
-    p.add_argument("--init", action="store_true", help="현재 공지를 기준점으로 저장만 하고 종료(초기화)")
+    p = argparse.ArgumentParser(
+        description="architecture.snu.ac.kr(SNU DAAE) 새 공지 -> Slack/Notion 알림"
+    )
+    p.add_argument(
+        "--init",
+        action="store_true",
+        help="현재 공지를 기준점으로 저장만 하고 종료(초기화)",
+    )
     p.add_argument("--dry-run", action="store_true", help="전송 없이 콘솔에만 출력")
-    p.add_argument("--test-latest", action="store_true", help="최신 글 1건을 테스트 전송(상태 저장 없음)")
+    p.add_argument(
+        "--test-latest",
+        action="store_true",
+        help="최신 글 1건을 테스트 전송(상태 저장 없음)",
+    )
     p.add_argument("--ping", action="store_true", help="Slack 연결 테스트 메시지 전송")
-    p.add_argument("--heartbeat", action="store_true", help="정기 생존 신호(정상 동작 중) 메시지 전송(상태 저장 없음)")
+    p.add_argument(
+        "--heartbeat",
+        action="store_true",
+        help="정기 생존 신호(정상 동작 중) 메시지 전송(상태 저장 없음)",
+    )
 
-    p.add_argument("--base-url", default=None, help="기본: https://architecture.snu.ac.kr")
-    p.add_argument("--max-notify", default=None, help="MAX_NOTIFY_PER_RUN 대체(한 번에 보낼 최대 글 수)")
-    p.add_argument("--send-on-first-run", action="store_true", default=None, help="상태 파일이 없을 때도 알림 전송(주의)")
-    p.add_argument("--state-path", default=None, help="STATE_PATH 대체(기본 ./state.json)")
+    p.add_argument(
+        "--base-url", default=None, help="기본: https://architecture.snu.ac.kr"
+    )
+    p.add_argument(
+        "--max-notify",
+        default=None,
+        help="MAX_NOTIFY_PER_RUN 대체(한 번에 보낼 최대 글 수)",
+    )
+    p.add_argument(
+        "--send-on-first-run",
+        action="store_true",
+        default=None,
+        help="상태 파일이 없을 때도 알림 전송(주의)",
+    )
+    p.add_argument(
+        "--state-path", default=None, help="STATE_PATH 대체(기본 ./state.json)"
+    )
 
     p.add_argument("--slack-webhook-url", default=None, help="SLACK_WEBHOOK_URL 대체")
     p.add_argument("--slack-channel", default=None, help="SLACK_CHANNEL 대체")
@@ -768,7 +871,9 @@ def run(cfg: Config) -> int:
     # ── Ping 모드 ──
     if cfg.ping:
         text = f"[PING] {cfg.alert_feed_name} 알림 봇 연결 테스트"
-        attachments = build_ping_attachments(feed_name=cfg.alert_feed_name, base_url=cfg.base_url)
+        attachments = build_ping_attachments(
+            feed_name=cfg.alert_feed_name, base_url=cfg.base_url
+        )
         if cfg.dry_run:
             print(text)
             return 0
@@ -787,7 +892,9 @@ def run(cfg: Config) -> int:
     # ── Heartbeat 모드(정기 생존 신호) ──
     if cfg.heartbeat:
         text = f"[HEARTBEAT] {cfg.alert_feed_name} 알림 봇 정상 동작 중"
-        attachments = build_heartbeat_attachments(feed_name=cfg.alert_feed_name, base_url=cfg.base_url)
+        attachments = build_heartbeat_attachments(
+            feed_name=cfg.alert_feed_name, base_url=cfg.base_url
+        )
         if cfg.dry_run:
             print(text)
             return 0
@@ -821,35 +928,56 @@ def run(cfg: Config) -> int:
     print(f"[INFO] 활성 알림 채널: Slack={slack_on}, Notion={notion_on}")
 
     if not cfg.dry_run and not cfg.init_only:
-        _require(bool(targets), "SLACK_WEBHOOK_URL(또는 Notion 설정)이 없어 알림을 보낼 수 없습니다.")
+        _require(
+            bool(targets),
+            "SLACK_WEBHOOK_URL(또는 Notion 설정)이 없어 알림을 보낼 수 없습니다.",
+        )
         _require(
             bool(cfg.notion_token) == bool(cfg.notion_page_id),
             "NOTION_TOKEN과 NOTION_PAGE_ID를 함께 설정해야 합니다.",
         )
 
     def preview(posts: List[Dict[str, Any]], *, is_test: bool) -> None:
-        print(build_slack_summary_text(
-            posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test
-        ))
+        print(
+            build_slack_summary_text(
+                posts=posts,
+                feed_name=cfg.alert_feed_name,
+                emoji=cfg.alert_emoji,
+                is_test=is_test,
+            )
+        )
 
-    def deliver(target: str, posts: List[Dict[str, Any]], *, is_test: bool = False) -> None:
+    def deliver(
+        target: str, posts: List[Dict[str, Any]], *, is_test: bool = False
+    ) -> None:
         if target == "Slack":
             send_slack_message(
                 _requests_session(retry=False),
                 webhook_url=str(cfg.slack_webhook_url),
                 text=build_slack_summary_text(
-                    posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test
+                    posts=posts,
+                    feed_name=cfg.alert_feed_name,
+                    emoji=cfg.alert_emoji,
+                    is_test=is_test,
                 ),
                 attachments=build_slack_attachments(
-                    posts=posts, feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji,
-                    is_test=is_test, base_url=cfg.base_url,
+                    posts=posts,
+                    feed_name=cfg.alert_feed_name,
+                    emoji=cfg.alert_emoji,
+                    is_test=is_test,
+                    base_url=cfg.base_url,
                 ),
-                channel=cfg.slack_channel, username=cfg.slack_username,
+                channel=cfg.slack_channel,
+                username=cfg.slack_username,
             )
         else:
             send_to_notion(
-                token=str(cfg.notion_token), page_id=str(cfg.notion_page_id), posts=posts,
-                feed_name=cfg.alert_feed_name, emoji=cfg.alert_emoji, is_test=is_test,
+                token=str(cfg.notion_token),
+                page_id=str(cfg.notion_page_id),
+                posts=posts,
+                feed_name=cfg.alert_feed_name,
+                emoji=cfg.alert_emoji,
+                is_test=is_test,
             )
 
     def persist() -> None:
@@ -872,7 +1000,9 @@ def run(cfg: Config) -> int:
         return post["post_date"], post["id"]
 
     session = _requests_session()
-    initialize = cfg.init_only or (existing_stream is None and not cfg.send_on_first_run)
+    initialize = cfg.init_only or (
+        existing_stream is None and not cfg.send_on_first_run
+    )
     if cfg.test_latest or initialize:
         items = fetch_notices(session, base_url=cfg.base_url)
         notices = [normalize_notice(item, base_url=cfg.base_url) for item in items]
@@ -892,15 +1022,21 @@ def run(cfg: Config) -> int:
             return 0
 
         if cfg.dry_run:
-            print(f"[DRY-RUN] 현재 공지 {len(notices)}건을 기준점으로 저장할 예정입니다.")
+            print(
+                f"[DRY-RUN] 현재 공지 {len(notices)}건을 기준점으로 저장할 예정입니다."
+            )
             return 0
         _require(not pending, "미전송 공지가 남아 있어 상태를 초기화할 수 없습니다.")
         seen_ids = {post["id"] for post in notices}
-        ordinary_dates = [post["post_date"] for post in notices if post["ctype"] != "중요"]
+        ordinary_dates = [
+            post["post_date"] for post in notices if post["ctype"] != "중요"
+        ]
         stream["notification_floor"] = min(ordinary_dates, default="")
         stream["paged_source"] = True
         persist()
-        print(f"[OK] 현재 공지 {len(notices)}건을 기준점으로 저장했습니다. 상태: {cfg.state_path}")
+        print(
+            f"[OK] 현재 공지 {len(notices)}건을 기준점으로 저장했습니다. 상태: {cfg.state_path}"
+        )
         return 0
 
     known_ids = seen_ids | {post["id"] for queue in pending.values() for post in queue}
@@ -908,13 +1044,17 @@ def run(cfg: Config) -> int:
     updated_at = stream.get("updated_at")
     floor = stream.get("notification_floor", "")
     if migrate and updated_at:
-        cutoff = datetime.fromisoformat(updated_at).astimezone(_KST) - timedelta(days=45)
+        cutoff = datetime.fromisoformat(updated_at).astimezone(_KST) - timedelta(
+            days=45
+        )
         floor = cutoff.strftime("%Y.%m.%d")
 
     poll_error = None
     try:
         notices, _ = fetch_all_new_notices(
-            session, base_url=cfg.base_url, seen_ids=known_ids,
+            session,
+            base_url=cfg.base_url,
+            seen_ids=known_ids,
             min_pages=3 if migrate else 1,
         )
     except (requests.RequestException, RuntimeError, ValueError) as error:
@@ -923,20 +1063,27 @@ def run(cfg: Config) -> int:
         poll_error = error
         notices = []
     new_posts = sorted(
-        (post for post in notices
-         if post["id"] not in known_ids and post["post_date"] >= floor),
+        (
+            post
+            for post in notices
+            if post["id"] not in known_ids and post["post_date"] >= floor
+        ),
         key=post_order,
     )
 
     # Slack 및 Notion의 블록 수 제한과 전송량 설정을 함께 지킵니다.
     cap = max(1, min(cfg.max_notify_per_run, 45))
     if cfg.dry_run:
-        preview_posts = {post["id"]: post for queue in pending.values() for post in queue}
+        preview_posts = {
+            post["id"]: post for queue in pending.values() for post in queue
+        }
         preview_posts.update({post["id"]: post for post in new_posts})
         if preview_posts:
             batch = sorted(preview_posts.values(), key=post_order)[:cap]
             preview(batch, is_test=False)
-            print(f"[DRY-RUN] 전송 대기 {len(preview_posts)}건, 이번 실행 최대 {cap}건.")
+            print(
+                f"[DRY-RUN] 전송 대기 {len(preview_posts)}건, 이번 실행 최대 {cap}건."
+            )
         else:
             print("[DRY-RUN] 전송 대기 중인 새 공지가 없습니다.")
         return 0
@@ -950,7 +1097,12 @@ def run(cfg: Config) -> int:
                 queue = pending.setdefault(target, [])
                 queue.extend(new_posts)
                 queue.sort(key=post_order)
-        if new_posts or migrate or not updated_at or updated_at[:10] != _utc_now_iso()[:10]:
+        if (
+            new_posts
+            or migrate
+            or not updated_at
+            or updated_at[:10] != _utc_now_iso()[:10]
+        ):
             persist()
         print(f"[OK] 공지 조회 완료: 새 공지 {len(new_posts)}건.")
     else:
@@ -958,7 +1110,9 @@ def run(cfg: Config) -> int:
 
     for target in pending.copy():
         if target not in targets:
-            failures.append(f"{target} 설정이 없어 대기 중인 공지를 전송할 수 없습니다.")
+            failures.append(
+                f"{target} 설정이 없어 대기 중인 공지를 전송할 수 없습니다."
+            )
             continue
         queue = pending[target]
         batch = queue[:cap]
