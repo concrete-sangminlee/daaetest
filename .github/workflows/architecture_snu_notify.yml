@@ -1,8 +1,17 @@
 name: Notify new posts from architecture.snu.ac.kr
 
 on:
-  schedule:
-    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_call:
+    inputs:
+      ping:
+        type: boolean
+        default: false
+      test_post:
+        type: boolean
+        default: false
+      dry_run:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ping:
@@ -69,7 +78,7 @@ jobs:
 
       - name: Run notifier
         id: notifier
-        if: github.event_name == 'schedule' || (!inputs.ping && !inputs.test_post)
+        if: '!inputs.ping && !inputs.test_post'
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
