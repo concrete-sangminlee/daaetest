@@ -3,6 +3,8 @@
   "streams": {
     "https://architecture.snu.ac.kr/rest/activities/getNotices": {
       "seen_ids": [
+        25544,
+        25543,
         25542,
         25541,
         25540,
@@ -182,12 +184,12 @@
         25293,
         25243
       ],
-      "updated_at": "2026-12-02T06:25:46.264415+00:00",
+      "updated_at": "2026-12-03T06:03:45.947092+00:00",
       "notification_floor": "2026.10.18",
       "paged_source": true
     }
   },
   "heartbeat_dates": {
-    "https://architecture.snu.ac.kr/rest/activities/getNotices": "2026-12-02"
+    "https://architecture.snu.ac.kr/rest/activities/getNotices": "2026-12-03"
   }
 }
