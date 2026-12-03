@@ -134,7 +134,8 @@ python3 bot.py --heartbeat
 ## GitHub Actions로 주기 실행(권장 운영 방식)
 이 레포에는 GitHub Actions 워크플로우가 포함되어 있습니다:
 
-- 파일: `.github/workflows/architecture_snu_notify.yml`
+- 자동 예약: `.github/workflows/architecture_snu_schedule.yml`
+- 공지 전송 및 수동 실행: `.github/workflows/architecture_snu_notify.yml`
 - 기본 주기: **10분마다 실행 예약**(UTC 매시 03, 13, 23, 33, 43, 53분). GitHub Actions의 실제 시작 시각은 지연될 수 있습니다.
 - 중복 방지: `state.json`을 **레포에 커밋해서 영구 보존**(아래 참고)
 
