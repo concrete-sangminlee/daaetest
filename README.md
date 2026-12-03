@@ -151,12 +151,11 @@ GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow*
 
 ### 독립 스케줄러로 GitHub 워크플로 실행
 
-상시 실행 Linux 서버에서 [systemd 타이머](ops/systemd/daaetest-notifier.timer)를 사용하면 GitHub의 예약 이벤트와 별개로 10분마다 알림 워크플로를 요청할 수 있습니다. 두 경로 모두 같은 워크플로와 상태 파일을 사용합니다.
+Cloudflare 계정에 [Cron Trigger Worker](ops/cloudflare/wrangler.toml)를 배포하면 GitHub의 예약 이벤트와 별개로 10분마다 알림 워크플로를 요청할 수 있습니다. 두 경로 모두 같은 워크플로와 상태 파일을 사용합니다.
 
-1. 서버에 `systemd`와 GitHub CLI(`/usr/bin/gh`)를 준비합니다.
-2. 서버의 보안 저장소를 통해 `/etc/daaetest/notifier.env`에 `GH_TOKEN`을 등록합니다. 토큰은 이 저장소의 **Actions 쓰기** 권한으로 제한하고, 파일은 root 소유 및 모드 `0600`으로 설정합니다.
-3. `ops/systemd/daaetest-notifier.service`와 `ops/systemd/daaetest-notifier.timer`를 `/etc/systemd/system/`에 설치합니다. `sudo systemctl daemon-reload` 후 `sudo systemctl enable --now daaetest-notifier.timer`로 예약을 시작합니다.
-4. `systemctl list-timers daaetest-notifier.timer`로 다음 실행을 확인하고, 예약 시각 이후 `journalctl -u daaetest-notifier.service`와 GitHub Actions의 `workflow_dispatch` 실행 결과를 확인합니다.
+1. Cloudflare 계정에 Wrangler를 인증하고 `cd ops/cloudflare`에서 `npx wrangler@4 deploy`를 실행합니다.
+2. 이 저장소의 **Actions 쓰기** 권한으로 제한한 GitHub 토큰을 `npx wrangler@4 secret put GITHUB_ACTIONS_TOKEN`의 비밀 입력에 등록합니다. Slack과 Notion 자격은 GitHub Actions에서 사용합니다.
+3. Cloudflare의 Worker Cron Trigger 실행 기록과 GitHub Actions에 생긴 `workflow_dispatch`의 결과를 확인합니다.
 
 ### 3) 상태(state) 보존 방식 — 레포에 커밋
 예전에는 `state.json`을 **GitHub Actions cache**로 유지했지만, 캐시는 **best-effort**라서 만료/정리되면 상태가 사라졌습니다.
