@@ -184,12 +184,12 @@
         25293,
         25243
       ],
-      "updated_at": "2026-12-06T02:05:25.791322+00:00",
+      "updated_at": "2026-12-07T00:42:45.953874+00:00",
       "notification_floor": "2026.10.18",
       "paged_source": true
     }
   },
   "heartbeat_dates": {
-    "https://architecture.snu.ac.kr/rest/activities/getNotices": "2026-12-06"
+    "https://architecture.snu.ac.kr/rest/activities/getNotices": "2026-12-07"
   }
 }
