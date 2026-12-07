@@ -30,7 +30,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -309,40 +309,6 @@ def build_ping_attachments(
 
 # 실패 알림 본문 길이 상한(거대한 스택트레이스/응답이 Slack 페이로드를 폭주시키지 않도록).
 MAX_ERROR_SUMMARY_CHARS = 500
-
-
-def build_heartbeat_attachments(
-    *, feed_name: str, base_url: str = ""
-) -> List[Dict[str, Any]]:
-    """정기 생존 신호(heartbeat)용 메시지. ping과 동일한 그린 컬러바(#2eb67d)."""
-    now_kst = datetime.now(_KST)
-    ts = f"{now_kst.year}. {now_kst.month:02d}. {now_kst.day:02d}  {now_kst.strftime('%H:%M')} KST"
-
-    site_domain = (
-        base_url.replace("https://", "").replace("http://", "").rstrip("/")
-        if base_url
-        else ""
-    )
-    status_line = (
-        f"💓  *정상 동작 중*\n{feed_name} 알림 봇이 예정대로 실행되고 있습니다."
-    )
-    if site_domain:
-        status_line += f"\n🔗  대상 사이트: {site_domain}"
-
-    blocks: List[Dict[str, Any]] = [
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": status_line},
-        },
-        {
-            "type": "context",
-            "elements": [
-                {"type": "mrkdwn", "text": f"🏫 {feed_name} Notice Bot  ｜  {ts}"}
-            ],
-        },
-    ]
-
-    return [{"color": "#2eb67d", "blocks": blocks}]
 
 
 def build_failure_attachments(
@@ -764,8 +730,6 @@ class Config:
     init_only: bool
     test_latest: bool
     ping: bool
-    heartbeat: bool
-    heartbeat_if_due: bool = False
 
 
 def build_config_from_env_and_args(args: argparse.Namespace) -> Config:
@@ -812,8 +776,6 @@ def build_config_from_env_and_args(args: argparse.Namespace) -> Config:
         init_only=bool(args.init),
         test_latest=bool(args.test_latest),
         ping=bool(args.ping),
-        heartbeat=bool(args.heartbeat),
-        heartbeat_if_due=bool(args.heartbeat_if_due),
     )
 
 
@@ -833,16 +795,6 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         help="최신 글 1건을 테스트 전송(상태 저장 없음)",
     )
     p.add_argument("--ping", action="store_true", help="Slack 연결 테스트 메시지 전송")
-    p.add_argument(
-        "--heartbeat",
-        action="store_true",
-        help="정기 생존 신호(정상 동작 중) 메시지 전송(상태 저장 없음)",
-    )
-    p.add_argument(
-        "--heartbeat-if-due",
-        action="store_true",
-        help="09:07 KST 이후 오늘의 생존 신호를 아직 보내지 않았다면 전송",
-    )
 
     p.add_argument(
         "--base-url", default=None, help="기본: https://architecture.snu.ac.kr"
@@ -894,41 +846,6 @@ def run(cfg: Config) -> int:
             username=cfg.slack_username,
         )
         print("[OK] Ping 전송 완료")
-        return 0
-
-    # ── Heartbeat 모드(정기 생존 신호) ──
-    if cfg.heartbeat or cfg.heartbeat_if_due:
-        if cfg.heartbeat_if_due:
-            now = datetime.now(_KST)
-            today = now.date().isoformat()
-            state = load_state(cfg.state_path)
-            heartbeat_dates = state.setdefault("heartbeat_dates", {})
-            stream_key = make_stream_key(cfg.base_url)
-            if now.time() < time(9, 7) or heartbeat_dates.get(stream_key) == today:
-                print("[INFO] 생존 신호 전송 예정 없음.")
-                return 0
-        text = f"[HEARTBEAT] {cfg.alert_feed_name} 알림 봇 정상 동작 중"
-        attachments = build_heartbeat_attachments(
-            feed_name=cfg.alert_feed_name, base_url=cfg.base_url
-        )
-        if cfg.dry_run:
-            print(text)
-            return 0
-        _require(bool(cfg.slack_webhook_url), "SLACK_WEBHOOK_URL이 필요합니다.")
-        send_slack_message(
-            _requests_session(retry=False),
-            webhook_url=str(cfg.slack_webhook_url),
-            text=text,
-            attachments=attachments,
-            channel=cfg.slack_channel,
-            username=cfg.slack_username,
-        )
-        if cfg.heartbeat_if_due:
-            heartbeat_dates[stream_key] = today
-            save_state(cfg.state_path, state)
-        print("[OK] Heartbeat 전송 완료")
-        if os.getenv("DAAETEST_REPORT_DELIVERIES") == "true":
-            print("::notice title=Heartbeat confirmed::Slack heartbeat 전송 완료.")
         return 0
 
     stream_key = make_stream_key(cfg.base_url)

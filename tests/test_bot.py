@@ -15,7 +15,6 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -310,7 +309,6 @@ def _make_config(**overrides):
         init_only=False,
         test_latest=False,
         ping=False,
-        heartbeat=False,
     )
     defaults.update(overrides)
     return bot.Config(**defaults)
@@ -358,111 +356,12 @@ class BuildFailureAttachmentsTests(unittest.TestCase):
         self.assertIn("원인 정보 없음", section_text)
 
 
-class BuildHeartbeatAttachmentsTests(unittest.TestCase):
-    def test_returns_green_attachment(self):
-        attachments = bot.build_heartbeat_attachments(
-            feed_name="건축학과", base_url=BASE_URL
-        )
-        self.assertEqual(len(attachments), 1)
-        self.assertEqual(attachments[0]["color"], "#2eb67d")
-        self.assertIsInstance(attachments[0]["blocks"], list)
-        section_text = attachments[0]["blocks"][0]["text"]["text"]
-        self.assertIn("정상 동작 중", section_text)
-
-
 class _FakeSession:
     """Stand-in returned by a patched bot._requests_session so run() never builds
     the real requests/urllib3 network stack (unavailable/old in the sandbox)."""
 
     def post(self, *args, **kwargs):  # pragma: no cover - should be monkeypatched away
         raise RuntimeError("network disabled in tests")
-
-
-class HeartbeatModeTests(unittest.TestCase):
-    def test_dry_run_prints_and_returns_zero(self):
-        cfg = _make_config(heartbeat=True, dry_run=True)
-        with (
-            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
-            mock.patch.object(bot, "send_slack_message") as send,
-        ):
-            rc = bot.run(cfg)
-        self.assertEqual(rc, 0)
-        send.assert_not_called()
-
-    def test_requires_webhook_when_not_dry_run(self):
-        cfg = _make_config(heartbeat=True, dry_run=False, slack_webhook_url=None)
-        with mock.patch.object(bot, "_requests_session", return_value=_FakeSession()):
-            with self.assertRaises(SystemExit):
-                bot.run(cfg)
-
-    def test_sends_heartbeat_when_webhook_present(self):
-        cfg = _make_config(
-            heartbeat=True, dry_run=False, slack_webhook_url="https://example/webhook"
-        )
-        with (
-            mock.patch.object(bot, "_requests_session", return_value=_FakeSession()),
-            mock.patch.object(bot, "send_slack_message") as send,
-        ):
-            rc = bot.run(cfg)
-        self.assertEqual(rc, 0)
-        send.assert_called_once()
-        _, kwargs = send.call_args
-        self.assertIn("[HEARTBEAT]", kwargs["text"])
-
-    def test_daily_heartbeat_waits_until_due_and_sends_once_per_korean_day(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "state.json"
-            cfg = _make_config(
-                heartbeat_if_due=True,
-                state_path=path,
-                slack_webhook_url="https://example/webhook",
-            )
-            with (
-                mock.patch.object(bot, "datetime") as clock,
-                mock.patch.object(bot, "send_slack_message") as send,
-            ):
-                clock.now.return_value = datetime(2026, 12, 2, 9, 6, tzinfo=bot._KST)
-                self.assertEqual(bot.run(cfg), 0)
-                send.assert_not_called()
-                self.assertFalse(path.exists())
-
-                clock.now.return_value = datetime(2026, 12, 2, 16, 0, tzinfo=bot._KST)
-                self.assertEqual(bot.run(cfg), 0)
-                self.assertEqual(bot.run(cfg), 0)
-                send.assert_called_once()
-                state = bot.load_state(path)
-                self.assertEqual(
-                    state["heartbeat_dates"][bot.make_stream_key(BASE_URL)],
-                    "2026-12-02",
-                )
-                self.assertEqual(state["streams"], {})
-
-                clock.now.return_value = datetime(2026, 12, 3, 9, 7, tzinfo=bot._KST)
-                self.assertEqual(bot.run(cfg), 0)
-                self.assertEqual(send.call_count, 2)
-
-    def test_daily_heartbeat_failure_leaves_the_day_pending(self):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "state.json"
-            cfg = _make_config(
-                heartbeat_if_due=True,
-                state_path=path,
-                slack_webhook_url="https://example/webhook",
-            )
-            with (
-                mock.patch.object(bot, "datetime") as clock,
-                mock.patch.object(
-                    bot,
-                    "send_slack_message",
-                    side_effect=[RuntimeError("unavailable"), None],
-                ) as send,
-            ):
-                clock.now.return_value = datetime(2026, 12, 2, 16, 0, tzinfo=bot._KST)
-                with self.assertRaisesRegex(RuntimeError, "unavailable"):
-                    bot.run(cfg)
-                self.assertFalse(path.exists())
-                self.assertEqual(bot.run(cfg), 0)
-                self.assertEqual(send.call_count, 2)
 
 
 class MissingWebhookGuardTests(unittest.TestCase):

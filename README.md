@@ -115,11 +115,6 @@ python3 bot.py --test-latest
 python3 bot.py --ping
 ```
 
-### 6) 정기 생존 신호(heartbeat) 전송(상태 저장 없음)
-```bash
-python3 bot.py --heartbeat
-```
-
 ---
 
 ## cron으로 10분마다 실행(예시)
@@ -160,11 +155,7 @@ GitHub 레포 → **Actions** 탭 → 워크플로우 선택 → **Run workflow*
 - 변경이 없어도 UTC 날짜가 바뀌면 첫 정상 조회 시각을 기록합니다. 별도의 keepalive 워크플로는 이 점검 기록으로 대체했습니다.
 - 초기 상태가 비어 있고 `SEND_ON_FIRST_RUN=false`이면 첫 페이지를 기준점으로 저장합니다.
 
-### 3-1) 정기 생존 신호(heartbeat)
-
-Slack이 설정돼 있으면 **09:07 KST 이후 첫 성공한 공지 조회**에서 생존 신호를 보냅니다. 성공한 날짜는 `state.json`에 기록합니다. 예약 실행이 지연되면 다음 정상 실행에서 보냅니다.
-
-### 3-2) 실패 알림(failure notification)
+### 3-1) 실패 알림(failure notification)
 봇 실행 중 오류가 나거나(API 드리프트/네트워크 등) Slack Webhook이 설정되지 않은 경우, 예전에는 **조용히 실패**해서 알림이 안 오는 이유를 알기 어려웠습니다.
 이제는 가능한 경우 **실패 사실을 Slack으로 알려**, 문제를 빨리 인지할 수 있도록 개선했습니다(자세한 동작은 코드/워크플로우 로그 참고). 실패 알림 본문에는 예외 메시지 요약만 담기며, 환경변수/시크릿 값은 포함되지 않습니다.
 
